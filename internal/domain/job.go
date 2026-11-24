@@ -49,16 +49,12 @@ func NewJob(model string, payload []byte, priority int) (*Job, error) {
 		return nil, ErrInvalidPriority
 	}
 
-	now := time.Now()
 	return &Job{
-		ID:        uuid.New(),
-		Model:     model,
-		Payload:   payload,
-		Status:    StatusPending,
-		Priority:  priority,
-		Version:   1,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:       uuid.New(),
+		Model:    model,
+		Payload:  payload,
+		Status:   StatusPending,
+		Priority: priority,
 	}, nil
 }
 
@@ -72,17 +68,7 @@ func (j *Job) TransitionTo(event JobEvent) error {
 		return err
 	}
 
-	now := time.Now()
 	j.Status = next
-	j.Version++
-	j.UpdatedAt = now
-
-	switch next {
-	case StatusRunning:
-		j.StartedAt = &now
-	case StatusSucceeded, StatusFailed, StatusCancelled:
-		j.FinishedAt = &now
-	}
 
 	if handler, ok := eventHandlers[event]; ok {
 		handler(j)

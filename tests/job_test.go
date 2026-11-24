@@ -78,9 +78,6 @@ func TestNewJob(t *testing.T) {
 	if job.Model != "resnet50" || job.Priority != 5 {
 		t.Fatalf("NewJob() did not set model/priority: %+v", job)
 	}
-	if job.Version != 1 || job.CreatedAt.IsZero() || job.UpdatedAt.IsZero() {
-		t.Fatalf("NewJob() did not initialize version/timestamps: %+v", job)
-	}
 
 	if _, err := domain.NewJob("", []byte(`{}`), 0); err == nil {
 		t.Fatal("NewJob() with empty model: want error")
