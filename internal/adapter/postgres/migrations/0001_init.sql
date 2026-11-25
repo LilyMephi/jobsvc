@@ -19,7 +19,10 @@ CREATE TABLE IF NOT EXISTS job (
 );
 
 
+DROP FUNCTION IF EXISTS insert_job(TEXT, JSONB, job_status, INT);
+
 CREATE OR REPLACE FUNCTION insert_job(
+    p_id UUID,
     p_model_name TEXT,
     p_payload JSONB,
     p_status job_status,
@@ -29,7 +32,7 @@ RETURNS job
 LANGUAGE plpgsql
 AS $$
     INSERT INTO job (id, model_name, payload, status, priority, created_at, updated_at)
-    VALUES (gen_random_uuid(), p_model_name, p_payload, p_status, p_priority, now(), now())
+    VALUES (p_id, p_model_name, p_payload, p_status, p_priority, now(), now())
     RETURNING *;
 $$;
 

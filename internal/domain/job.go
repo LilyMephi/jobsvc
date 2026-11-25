@@ -2,7 +2,6 @@ package domain
 
 import (
 	"encoding/json"
-	"fmt"
 	"time"
 	"uuid"
 )
@@ -22,31 +21,12 @@ type Job struct {
 	FinishedAt   *time.Time
 }
 
-type JobEvent int
-
-const (
-	Enqueue JobEvent = iota
-	Start
-	Finish
-	SigToStop
-	Cancel
-	Failed
-)
-
-const (
-	MinPriority = 0
-	MaxPriority = 10
-)
-
 func NewJob(model string, payload []byte, priority int) (*Job, error) {
 	if model == "" {
 		return nil, ErrEmptyModel
 	}
-	if payload != nil && !json.Valid(payload) {
+	if !json.Valid(payload) {
 		return nil, ErrInvalidPayload
-	}
-	if priority < MinPriority || priority > MaxPriority {
-		return nil, ErrInvalidPriority
 	}
 
 	return &Job{
@@ -55,90 +35,46 @@ func NewJob(model string, payload []byte, priority int) (*Job, error) {
 		Payload:  payload,
 		Status:   StatusPending,
 		Priority: priority,
+		Version:  1,
 	}, nil
 }
 
-func (j *Job) TransitionTo(event JobEvent) error {
+func (j *Job) TransitionTo(target JobStatus) bool {
 	if j == nil {
-		return ErrNilJob
+		return false
 	}
-
-	next, err := nextStatus(j.Status, event)
-	if err != nil {
-		return err
+	if !canTransition(j.Status, target) {
+		return false
 	}
-
-	j.Status = next
-
-	if handler, ok := eventHandlers[event]; ok {
-		handler(j)
-	}
-	return nil
+	j.Status = target
+	return true
 }
 
-func (j *Job) Cancel() error {
-	return j.TransitionTo(Cancel)
-}
-
-var eventHandlers = map[JobEvent]func(*Job){
-	Enqueue:   onEnqueued,
-	Start:     onStarted,
-	Finish:    onSucceeded,
-	Failed:    onFailed,
-	Cancel:    onCancelRequested,
-	SigToStop: onCancelled,
-}
-
-func onEnqueued(*Job)        {}
-func onStarted(*Job)         {}
-func onSucceeded(*Job)       {}
-func onFailed(*Job)          {}
-func onCancelRequested(*Job) {}
-func onCancelled(*Job)       {}
-
-func nextStatus(current JobStatus, event JobEvent) (JobStatus, error) {
-	if current.IsTerminal() {
-		return "", fmt.Errorf("%w: status %q is terminal", ErrInvalidTransition, current)
+func (j *Job) Cancel() bool {
+	if j == nil {
+		return false
 	}
-
-	switch current {
-	case StatusPending:
-		switch event {
-		case Enqueue:
-			return StatusQueued, nil
-		case Cancel:
-			return StatusCancelled, nil
-		default:
-			return "", fmt.Errorf("%w: event %v in status %q", ErrInvalidTransition, event, current)
-		}
-	case StatusQueued:
-		switch event {
-		case Start:
-			return StatusRunning, nil
-		case Cancel:
-			return StatusCancelled, nil
-		default:
-			return "", fmt.Errorf("%w: event %v in status %q", ErrInvalidTransition, event, current)
-		}
+	switch j.Status {
+	case StatusPending, StatusQueued:
+		return j.TransitionTo(StatusCancelled)
 	case StatusRunning:
-		switch event {
-		case Finish:
-			return StatusSucceeded, nil
-		case Failed:
-			return StatusFailed, nil
-		case Cancel:
-			return StatusCancelRequested, nil
-		default:
-			return "", fmt.Errorf("%w: event %v in status %q", ErrInvalidTransition, event, current)
-		}
-	case StatusCancelRequested:
-		switch event {
-		case SigToStop, Finish:
-			return StatusCancelled, nil
-		default:
-			return "", fmt.Errorf("%w: event %v in status %q", ErrInvalidTransition, event, current)
-		}
+		return j.TransitionTo(StatusCancelRequested)
 	default:
-		return "", fmt.Errorf("%w: unknown status %q", ErrInvalidTransition, current)
+		return false
+	}
+}
+
+func canTransition(from, to JobStatus) bool {
+	switch from {
+	case StatusPending:
+		return to == StatusQueued || to == StatusCancelled
+	case StatusQueued:
+		return to == StatusRunning || to == StatusCancelled
+	case StatusRunning:
+		return to == StatusSucceeded || to == StatusFailed || to == StatusCancelRequested
+	case StatusCancelRequested:
+		return to == StatusCancelled
+	default:
+		return false
 	}
 }
