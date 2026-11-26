@@ -10,11 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/example/jarvis/internal/adapter/postgres"
-	"github.com/example/jarvis/internal/app"
+	"github.com/example/jarvis/internal/bootstrap"
 	"github.com/example/jarvis/internal/config"
-	"github.com/example/jarvis/internal/transport/httpapi"
-	"github.com/example/jarvis/internal/worker"
 )
 
 func main() {
@@ -31,17 +28,15 @@ func run() error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	repo, err := postgres.NewRepository(cfg.DatabaseURL, cfg.DBMaxConns)
+	repo, err := bootstrap.NewRepository(cfg)
 	if err != nil {
 		return fmt.Errorf("init repository: %w", err)
 	}
 	defer repo.Close()
 
-	workers := worker.NewWorkerManager(cfg.WorkerConcurrency)
-
-	service := app.NewJobService(repo, workers, nil)
-	handler := httpapi.NewHandler(service)
-	srv := httpapi.CreateServer(handler.Routes(handler), httpapi.ServerOptionsFromConfig(cfg))
+	workers := bootstrap.NewWorkerManager(cfg, repo)
+	handler := bootstrap.NewHandler(repo, workers)
+	srv := bootstrap.NewServer(cfg, handler)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

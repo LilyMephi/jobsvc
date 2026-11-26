@@ -23,6 +23,7 @@ func (c fakeClock) Now() time.Time { return c.now }
 type mockRepo struct {
 	mu                sync.Mutex
 	pingErr           error
+	dbTime            time.Time
 	createCalls       int
 	createErr         error
 	created           []*domain.Job
@@ -46,6 +47,10 @@ func (r *mockRepo) Create(_ context.Context, job *domain.Job) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.createCalls++
+	if !r.dbTime.IsZero() {
+		job.CreatedAt = r.dbTime
+		job.UpdatedAt = r.dbTime
+	}
 	r.created = append(r.created, job)
 	return r.createErr
 }
@@ -98,7 +103,7 @@ func (w *mockWorkers) Cancel(_ context.Context, _ uuid.UUID) error {
 
 func TestJobServiceCreateJobSuccess(t *testing.T) {
 	now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
-	repo := &mockRepo{}
+	repo := &mockRepo{dbTime: now}
 	workers := &mockWorkers{}
 	svc := app.NewJobService(repo, workers, fakeClock{now: now})
 

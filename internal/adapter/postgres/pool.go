@@ -18,7 +18,7 @@ type Job struct {
 	Status       string     `db:"status"`
 	Priority     int        `db:"priority"`
 	Version      int64      `db:"version_job"`
-	AttemptCount int        `db:"atempt_job"`
+	AttemptCount int        `db:"attempt_count"`
 	ErrorMessage *string    `db:"error_message"`
 	CreatedAt    time.Time  `db:"created_at"`
 	UpdatedAt    time.Time  `db:"updated_at"`
@@ -27,7 +27,7 @@ type Job struct {
 }
 
 func CreateJob(ctx context.Context, pool *pgxpool.Pool, job *domain.Job) error {
-	query := `SELECT insert_job($1, $2, $3, $4, $5)`
+	query := `SELECT insert_job($1, $2, $3, $4::job_status, $5)`
 
 	if _, err := pool.Exec(ctx, query, job.ID, job.Model, job.Payload, job.Status, job.Priority); err != nil {
 		return fmt.Errorf("execute insert_job: %w", err)
@@ -52,7 +52,7 @@ func UpdateJobStatus(ctx context.Context, pool *pgxpool.Pool, jobID uuid.UUID, n
 
 func GetJobByID(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (*domain.Job, error) {
 	query := `
-		SELECT id, model_name, payload, status, priority, version_job, atempt_job, error_message,
+		SELECT id, model_name, payload, status, priority, version_job, attempt_count, error_message,
 		       created_at, updated_at, started_at, finished_at
 		FROM job
 		WHERE id = $1

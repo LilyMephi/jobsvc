@@ -1,22 +1,31 @@
-CREATE TYPE job_status AS ENUM (
-'pending','queued','running','cancel_requested',
-'succeeded','failed','cancelled'
-);
+DO $$
+BEGIN
+    CREATE TYPE job_status AS ENUM (
+        'pending','queued','running','cancel_requested',
+        'succeeded','failed','cancelled'
+    );
+EXCEPTION
+    WHEN duplicate_object THEN NULL;
+END $$;
 
 CREATE TABLE IF NOT EXISTS job (
   id UUID PRIMARY KEY,
   model_name TEXT NOT NULL, 
-  payload JSONB,
+  payload JSONB NOT NULL,
   status job_status NOT NULL,
-  priority INT NOT NULL DEFAULT 0,
+  priority INT NOT NULL DEFAULT 0 CHECK (priority BETWEEN 0 AND 10),
   version_job INT NOT NULL DEFAULT 0,
-  atempt_job INTEGER NOT NULL DEFAULT 0,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
   error_message TEXT,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   started_at    TIMESTAMPTZ,
   finished_at   TIMESTAMPTZ
 );
+
+CREATE INDEX IF NOT EXISTS idx_jobs_active
+    ON job (priority DESC, created_at)
+    WHERE status IN ('pending','queued');
 
 
 DROP FUNCTION IF EXISTS insert_job(TEXT, JSONB, job_status, INT);
@@ -29,10 +38,10 @@ CREATE OR REPLACE FUNCTION insert_job(
     p_priority INT DEFAULT 0
 )
 RETURNS job
-LANGUAGE plpgsql
+LANGUAGE sql
 AS $$
-    INSERT INTO job (id, model_name, payload, status, priority, created_at, updated_at)
-    VALUES (p_id, p_model_name, p_payload, p_status, p_priority, now(), now())
+    INSERT INTO job (id, model_name, payload, status, priority, version_job, created_at, updated_at)
+    VALUES (p_id, p_model_name, p_payload, p_status, p_priority, 1, now(), now())
     RETURNING *;
 $$;
 
@@ -47,14 +56,7 @@ BEGIN
     UPDATE job AS j
     SET status = stat,
         updated_at = now(),
-        started_at = CASE
-                         WHEN stat = 'running' THEN COALESCE(j.started_at, now())
-                         ELSE j.started_at
-                     END,
-        finished_at = CASE
-                          WHEN stat IN ('succeeded', 'failed', 'cancelled') THEN now()
-                          ELSE j.finished_at
-                      END
+        version_job = j.version_job + 1
     WHERE j.id = update_order_status.id
       AND (
              (j.status = 'pending'  AND stat = 'queued')

@@ -41,6 +41,10 @@ type Config struct {
 }
 
 func Load() (Config, error) {
+	if err := loadDotEnv(".env"); err != nil {
+		return Config{}, err
+	}
+
 	cfg := Config{
 		HTTPAddr:              envString("HTTP_ADDR", defaultHTTPAddr),
 		HTTPReadHeaderTimeout: defaultHTTPReadHeaderTimeout,

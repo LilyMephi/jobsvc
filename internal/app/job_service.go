@@ -39,11 +39,8 @@ func (s *JobService) CreateJob(ctx context.Context, model string, payload []byte
 		return nil, err
 	}
 
-	now := s.clock.Now()
-	job.CreatedAt = now
-	job.UpdatedAt = now
-
-	if err := s.repo.Create(ctx, job); err != nil {
+	err = s.repo.Create(ctx, job)
+	if err != nil {
 		return nil, err
 	}
 

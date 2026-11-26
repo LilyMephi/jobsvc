@@ -69,13 +69,53 @@ func (p *Repository) Close() {
 	}
 }
 
+func (p *Repository) MarkStarted(ctx context.Context, id uuid.UUID, at time.Time) error {
+	const query = `UPDATE job SET started_at = $2, updated_at = now() WHERE id = $1`
+	if _, err := p.db.Exec(ctx, query, id, at); err != nil {
+		return fmt.Errorf("postgres: mark started %s: %w", id, err)
+	}
+	return nil
+}
+
+func (p *Repository) MarkFinished(ctx context.Context, id uuid.UUID, at time.Time) error {
+	const query = `UPDATE job SET finished_at = $2, updated_at = now() WHERE id = $1`
+	if _, err := p.db.Exec(ctx, query, id, at); err != nil {
+		return fmt.Errorf("postgres: mark finished %s: %w", id, err)
+	}
+	return nil
+}
+
+func (p *Repository) MarkFailed(ctx context.Context, id uuid.UUID, at time.Time, reason string) error {
+	const query = `
+		UPDATE job
+		SET status = 'failed',
+		    error_message = $3,
+		    finished_at = $2,
+		    updated_at = now(),
+		    version_job = version_job + 1
+		WHERE id = $1
+		  AND status NOT IN ('succeeded', 'failed', 'cancelled')`
+	if _, err := p.db.Exec(ctx, query, id, at, reason); err != nil {
+		return fmt.Errorf("postgres: mark failed %s: %w", id, err)
+	}
+	return nil
+}
+
 func (p *Repository) Create(ctx context.Context, job *domain.Job) error {
-	select {
-	case <-ctx.Done():
-	default:
+	if err := CreateJob(ctx, p.db, job); err != nil {
+		return err
 	}
 
-	return CreateJob(ctx, p.db, job)
+	stored, err := GetJobByID(ctx, p.db, job.ID)
+	if err != nil {
+		return fmt.Errorf("postgres: read created job: %w", err)
+	}
+
+	job.CreatedAt = stored.CreatedAt
+	job.UpdatedAt = stored.UpdatedAt
+	job.Version = stored.Version
+
+	return nil
 }
 
 func (p *Repository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Job, error) {
@@ -92,14 +132,7 @@ func (p *Repository) Transition(ctx context.Context, id uuid.UUID, to domain.Job
 		UPDATE job AS j
 		SET status = $2::job_status,
 		    updated_at = now(),
-		    started_at = CASE
-		                     WHEN $2::job_status = 'running' THEN COALESCE(j.started_at, now())
-		                     ELSE j.started_at
-		                 END,
-		    finished_at = CASE
-		                      WHEN $2::job_status IN ('succeeded', 'failed', 'cancelled') THEN now()
-		                      ELSE j.finished_at
-		                  END
+		    version_job = j.version_job + 1
 		WHERE j.id = $1
 		  AND (
 		         (j.status = 'pending'              AND $2::job_status = 'queued')

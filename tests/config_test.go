@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/example/jarvis/internal/bootstrap"
 	"github.com/example/jarvis/internal/config"
-	"github.com/example/jarvis/internal/transport/httpapi"
 )
 
 const validDatabaseURL = "postgres://user:pass@localhost:5432/db"
@@ -118,7 +118,7 @@ func TestConfigDefaults(t *testing.T) {
 	}
 }
 
-func TestServerOptionsFromConfig(t *testing.T) {
+func TestBootstrapServerOptions(t *testing.T) {
 	cfg := config.Config{
 		HTTPAddr:              ":9999",
 		HTTPReadHeaderTimeout: time.Second,
@@ -128,7 +128,7 @@ func TestServerOptionsFromConfig(t *testing.T) {
 		HTTPMaxHeaderBytes:    2048,
 	}
 
-	opts := httpapi.ServerOptionsFromConfig(cfg)
+	opts := bootstrap.ServerOptions(cfg)
 
 	if opts.Addr != cfg.HTTPAddr ||
 		opts.ReadHeaderTimeout != cfg.HTTPReadHeaderTimeout ||
@@ -137,11 +137,6 @@ func TestServerOptionsFromConfig(t *testing.T) {
 		opts.IdleTimeout != cfg.HTTPIdleTimeout ||
 		opts.MaxHeaderBytes != cfg.HTTPMaxHeaderBytes {
 		t.Fatalf("options not mapped from config: %+v", opts)
-	}
-
-	opts.ReadTimeout = 7 * time.Second
-	if opts.ReadTimeout != 7*time.Second {
-		t.Fatal("options must be overridable")
 	}
 }
 

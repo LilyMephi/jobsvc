@@ -18,7 +18,7 @@ import (
 
 func newHTTPTestHandler(repo *mockRepo, workers *mockWorkers) http.Handler {
 	svc := app.NewJobService(repo, workers, fakeClock{now: time.Now()})
-	return httpapi.CreateServer(httpapi.ConfigHendler(httpapi.NewHandler(svc)), httpapi.ServerOptions{Addr: ":0"}).Handler
+	return httpapi.CreateServer(httpapi.NewHandler(svc).Routes(), httpapi.ServerOptions{Addr: ":0"}).Handler
 }
 
 func decodeHTTPError(t *testing.T, body []byte) httpapi.ErrorResponse {

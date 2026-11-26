@@ -3,8 +3,10 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"time"
 	"uuid"
@@ -61,7 +63,6 @@ func NewWorkerManager(maxWorkers int, opts ...Option) *WorkerManager {
 }
 
 func (wm *WorkerManager) Start(ctx context.Context, id uuid.UUID, payload []byte) error {
-
 	wm.mtx.Lock()
 	select {
 	case <-wm.ctx.Done():
@@ -121,6 +122,14 @@ func (wm *WorkerManager) Start(ctx context.Context, id uuid.UUID, payload []byte
 }
 
 func (wm *WorkerManager) dowork(work Worker) {
+	defer func() {
+		rec := recover()
+
+		if rec != nil {
+			log.Printf("Panic recover: %v\n%s", rec, debug.Stack())
+		}
+
+	}()
 	log.Printf("worker: job %s started", work.ID)
 	defer log.Printf("worker: job %s stopped", work.ID)
 
