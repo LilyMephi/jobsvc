@@ -25,7 +25,7 @@ func TestLoadCreateJobConcurrent(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 
-			job, err := svc.CreateJob(context.Background(), fmt.Sprintf("model-%d", i), []byte(`{"i":1}`), i)
+			job, err := svc.CreateJob(context.Background(), fmt.Sprintf("model-%d", i), []byte(`{"i":1}`), i%11)
 			if err != nil {
 				errs <- fmt.Errorf("worker %d: %w", i, err)
 				return

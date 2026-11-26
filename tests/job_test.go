@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/example/jarvis/internal/domain"
@@ -80,14 +81,10 @@ func TestNewJob(t *testing.T) {
 	}
 }
 
-func TestNewJobPriorityNotLimited(t *testing.T) {
+func TestNewJobPriorityValidation(t *testing.T) {
 	for _, priority := range []int{-1, 11} {
-		job, err := domain.NewJob("m", []byte(`{}`), priority)
-		if err != nil {
-			t.Fatalf("NewJob() with priority %d: unexpected error %v", priority, err)
-		}
-		if job.Priority != priority {
-			t.Fatalf("NewJob() priority = %d, want %d", job.Priority, priority)
+		if _, err := domain.NewJob("m", []byte(`{}`), priority); !errors.Is(err, domain.ErrInvalidPriority) {
+			t.Fatalf("NewJob() with priority %d: error = %v, want ErrInvalidPriority", priority, err)
 		}
 	}
 }
@@ -128,5 +125,23 @@ func TestCancel(t *testing.T) {
 				t.Fatalf("Cancel() from %q status = %q, want %q", tt.status, job.Status, tt.wantStatus)
 			}
 		})
+	}
+}
+
+func TestIsTerminal(t *testing.T) {
+	terminal := map[domain.JobStatus]bool{
+		domain.StatusSucceeded:       true,
+		domain.StatusFailed:          true,
+		domain.StatusCancelled:       true,
+		domain.StatusPending:         false,
+		domain.StatusQueued:          false,
+		domain.StatusRunning:         false,
+		domain.StatusCancelRequested: false,
+	}
+
+	for status, want := range terminal {
+		if got := status.IsTerminal(); got != want {
+			t.Fatalf("IsTerminal(%q) = %v, want %v", status, got, want)
+		}
 	}
 }

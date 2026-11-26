@@ -52,14 +52,19 @@ func TestNewJobBoundaries(t *testing.T) {
 	})
 
 	t.Run("priority extremes", func(t *testing.T) {
-		priorities := []int{math.MinInt, -1, 0, 1, 11, math.MaxInt}
-		for _, priority := range priorities {
+		for _, priority := range []int{0, 1, 5, 10} {
 			job, err := domain.NewJob("m", valid, priority)
 			if err != nil {
 				t.Fatalf("priority %d: unexpected error %v", priority, err)
 			}
 			if job.Priority != priority {
 				t.Fatalf("priority = %d, want %d", job.Priority, priority)
+			}
+		}
+
+		for _, priority := range []int{math.MinInt, -1, 11, math.MaxInt} {
+			if _, err := domain.NewJob("m", valid, priority); !errors.Is(err, domain.ErrInvalidPriority) {
+				t.Fatalf("priority %d: error = %v, want ErrInvalidPriority", priority, err)
 			}
 		}
 	})

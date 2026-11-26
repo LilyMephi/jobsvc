@@ -65,7 +65,6 @@ func GetJobByID(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (*domain.
 
 	job, err := pgx.CollectOneRow(rows, pgx.RowToStructByName[Job])
 	if err != nil {
-		// Проверяем, не пустой ли результат вернула БД
 		if errors.Is(err, pgx.ErrNoRows) {
 			return &domain.Job{}, err
 		}

@@ -8,6 +8,7 @@ import (
 	"uuid"
 
 	"github.com/example/jarvis/internal/app"
+	"github.com/example/jarvis/internal/domain"
 )
 
 type Handler struct {
@@ -30,7 +31,7 @@ func (handler *Handler) homeHandler(w http.ResponseWriter, r *http.Request) {
 			"GET /v1/jobs/{id}":         "получить статус задачи по UUID",
 			"POST /v1/jobs/{id}/cancel": "отменить задачу: pending/queued → 200, running → 202, терминальные → 409",
 			"GET /v1/healthz":           "liveness: процесс жив",
-			"GET /ready":                "readiness: проверка доступности БД",
+			"GET /v1/readyz":            "readiness: проверка доступности БД",
 		},
 	})
 }
@@ -99,18 +100,21 @@ func (handler *Handler) canceJoblHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	writeJSON(w, http.StatusOK, JobCancelResponse{
+	code := http.StatusOK
+	if status == domain.StatusCancelRequested {
+		code = http.StatusAccepted
+	}
+
+	writeJSON(w, code, JobCancelResponse{
 		ID:     id,
 		Status: status,
 	})
 }
 
-// Liveness probe: процесс запущен и способен отвечать на HTTP-запросы
 func (handler *Handler) healthHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, HealthResponse{Status: "ok"})
 }
 
-// Readiness probe: сервис готов к работе, БД отвечает
 func (handler *Handler) readyHandler(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()

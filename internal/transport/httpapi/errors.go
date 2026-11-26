@@ -77,6 +77,8 @@ func MapError(err error) *APIError {
 		return invalidArgument("model is required", err)
 	case errors.Is(err, domain.ErrInvalidPayload):
 		return invalidArgument("payload must be valid JSON", err)
+	case errors.Is(err, domain.ErrInvalidPriority):
+		return invalidArgument("priority must be between 0 and 10", err)
 	case errors.Is(err, domain.ErrInvalidTransition), errors.Is(err, app.ErrCancelFailed):
 		return conflict("invalid state transition", err)
 	case errors.Is(err, pgx.ErrNoRows):

@@ -10,18 +10,14 @@ import (
 	"uuid"
 )
 
-// TODO: WorkerManager (локальный), передача сигнала отмены через context.
-
 var (
-	// ErrShutdown возвращается, когда менеджер уже остановлен.
-	ErrShutdown = errors.New("worker: manager is shut down")
-	// ErrStartAgain возвращается при повторном запуске уже выполняющейся задачи.
+	ErrShutdown   = errors.New("worker: manager is shut down")
 	ErrStartAgain = errors.New("worker: job is already running")
 )
 
 type Worker struct {
 	ID      uuid.UUID
-	Payload string
+	Payload []byte
 	ctx     context.Context
 }
 type WorkerManager struct {
@@ -33,15 +29,22 @@ type WorkerManager struct {
 	mtx         sync.Mutex
 	cancelworks map[uuid.UUID]context.CancelFunc
 	done        chan struct{}
+	workDelay   time.Duration
 }
 
-func NewWorkerManager(maxWorkers int) *WorkerManager {
+type Option func(*WorkerManager)
+
+func WithWorkDelay(d time.Duration) Option {
+	return func(wm *WorkerManager) { wm.workDelay = d }
+}
+
+func NewWorkerManager(maxWorkers int, opts ...Option) *WorkerManager {
 	if maxWorkers <= 0 {
 		maxWorkers = runtime.GOMAXPROCS(0)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	return &WorkerManager{
+	wm := &WorkerManager{
 		ctx:         ctx,
 		cancel:      cancel,
 		wg:          sync.WaitGroup{},
@@ -49,10 +52,15 @@ func NewWorkerManager(maxWorkers int) *WorkerManager {
 		cancelworks: make(map[uuid.UUID]context.CancelFunc),
 		closed:      false,
 		done:        make(chan struct{}),
+		workDelay:   time.Second,
 	}
+	for _, opt := range opts {
+		opt(wm)
+	}
+	return wm
 }
 
-func (wm *WorkerManager) Start(ctx context.Context, id uuid.UUID, payload string) error {
+func (wm *WorkerManager) Start(ctx context.Context, id uuid.UUID, payload []byte) error {
 
 	wm.mtx.Lock()
 	select {
@@ -116,11 +124,16 @@ func (wm *WorkerManager) dowork(work Worker) {
 	log.Printf("worker: job %s started", work.ID)
 	defer log.Printf("worker: job %s stopped", work.ID)
 
+	delay := wm.workDelay
+	if delay <= 0 {
+		delay = time.Second
+	}
+
 	select {
 	case <-work.ctx.Done():
 		log.Printf("worker: job %s cancelled", work.ID)
 		return
-	case <-time.After(time.Second):
+	case <-time.After(delay):
 		log.Printf("worker: job %s done, payload=%s", work.ID, work.Payload)
 	}
 }

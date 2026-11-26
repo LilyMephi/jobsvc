@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"github.com/example/jarvis/internal/domain"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"os"
 	"time"
 	"uuid"
 )
@@ -17,8 +16,8 @@ type Repository struct {
 	cfg *pgxpool.Config
 }
 
-func NewRepository() (*Repository, error) {
-	cfg, err := createConfig(os.Getenv("DATABASE_URL"))
+func NewRepository(databaseURL string, maxConns int32) (*Repository, error) {
+	cfg, err := createConfig(databaseURL, maxConns)
 	if err != nil {
 		return nil, fmt.Errorf("create config: %w", err)
 	}
@@ -37,18 +36,18 @@ func NewRepository() (*Repository, error) {
 	return &Repository{db: pool, cfg: cfg}, nil
 }
 
-func createConfig(db_url string) (*pgxpool.Config, error) {
-	if db_url == "" {
-		db_url = "postgres://user:pass@localhost:5432/dbname"
+func createConfig(databaseURL string, maxConns int32) (*pgxpool.Config, error) {
+	if databaseURL == "" {
+		return nil, fmt.Errorf("database url is empty")
 	}
 
-	cfg, err := pgxpool.ParseConfig(db_url)
+	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
 
-	cfg.MaxConns = 20
-	cfg.MinConns = 2
+	cfg.MaxConns = maxConns
+	cfg.MinConns = min(2, maxConns)
 	cfg.MaxConnLifetime = time.Hour
 	cfg.MaxConnIdleTime = 30 * time.Minute
 	cfg.HealthCheckPeriod = time.Minute

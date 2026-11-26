@@ -2,16 +2,16 @@ package app
 
 import (
 	"context"
-	// "errors"
+	"errors"
 	"uuid"
 
 	"github.com/example/jarvis/internal/domain"
 )
 
 type JobService struct {
-	repo    JobRepository // сохранение/чтение в Postgres
-	workers WorkerManager // запуск/отмена работы
-	clock   Clock         // источник времени
+	repo    JobRepository
+	workers WorkerManager
+	clock   Clock
 }
 
 func NewJobService(repo JobRepository, workers WorkerManager, clock Clock) *JobService {
@@ -22,20 +22,16 @@ func NewJobService(repo JobRepository, workers WorkerManager, clock Clock) *JobS
 }
 
 func (s *JobService) Ping(ctx context.Context) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	return s.repo.Ping(ctx)
 }
 
 func (s *JobService) CreateJob(ctx context.Context, model string, payload []byte, priority int) (*domain.Job, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	job, err := domain.NewJob(model, payload, priority)
@@ -43,32 +39,32 @@ func (s *JobService) CreateJob(ctx context.Context, model string, payload []byte
 		return nil, err
 	}
 
-	err = s.repo.Create(ctx, job)
-	if err != nil {
+	now := s.clock.Now()
+	job.CreatedAt = now
+	job.UpdatedAt = now
+
+	if err := s.repo.Create(ctx, job); err != nil {
 		return nil, err
 	}
 
-	err = s.workers.Start(ctx, job.ID, string(payload))
-	return job, err
+	if err := s.workers.Start(ctx, job.ID, job.Payload); err != nil {
+		return job, err
+	}
+
+	return job, nil
 }
 
 func (s *JobService) GetJob(ctx context.Context, id uuid.UUID) (*domain.Job, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
-	job, err := s.repo.GetByID(ctx, id)
-	return job, err
-
+	return s.repo.GetByID(ctx, id)
 }
 
 func (s *JobService) CancelJob(ctx context.Context, id uuid.UUID) (domain.JobStatus, error) {
-	select {
-	case <-ctx.Done():
-		return domain.StatusFailed, ctx.Err()
-	default:
+	if err := ctx.Err(); err != nil {
+		return domain.StatusFailed, err
 	}
 
 	job, err := s.repo.GetByID(ctx, id)
@@ -76,24 +72,52 @@ func (s *JobService) CancelJob(ctx context.Context, id uuid.UUID) (domain.JobSta
 		return domain.StatusFailed, err
 	}
 
-	stat := domain.StatusCancelled
-
-	if job.Status == domain.StatusRunning {
-		stat = domain.StatusCancelRequested
+	switch job.Status {
+	case domain.StatusCancelled:
+		return domain.StatusCancelled, nil
+	case domain.StatusCancelRequested:
+		return domain.StatusCancelRequested, nil
+	case domain.StatusSucceeded, domain.StatusFailed:
+		return domain.StatusFailed, ErrCancelFailed
 	}
 
-	is_transit, err := s.repo.Transition(ctx, id, stat)
-	if !is_transit || err != nil {
-		if err == nil {
-			return domain.StatusFailed, ErrCancelFailed
+	target := domain.StatusCancelled
+	if job.Status == domain.StatusRunning {
+		target = domain.StatusCancelRequested
+	}
+
+	applied, err := s.repo.Transition(ctx, id, target)
+	if err != nil {
+		if errors.Is(err, domain.ErrInvalidTransition) {
+			return s.cancelAfterRace(ctx, id)
 		}
 		return domain.StatusFailed, err
 	}
+	if !applied {
+		return domain.StatusFailed, ErrCancelFailed
+	}
 
-	err = s.workers.Cancel(ctx, id)
+	if target == domain.StatusCancelRequested {
+		if err := s.workers.Cancel(ctx, id); err != nil {
+			return domain.StatusFailed, err
+		}
+	}
+
+	return target, nil
+}
+
+func (s *JobService) cancelAfterRace(ctx context.Context, id uuid.UUID) (domain.JobStatus, error) {
+	job, err := s.repo.GetByID(ctx, id)
 	if err != nil {
 		return domain.StatusFailed, err
 	}
 
-	return stat, err
+	switch job.Status {
+	case domain.StatusCancelled:
+		return domain.StatusCancelled, nil
+	case domain.StatusCancelRequested:
+		return domain.StatusCancelRequested, nil
+	default:
+		return domain.StatusFailed, ErrCancelFailed
+	}
 }

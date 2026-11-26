@@ -21,9 +21,17 @@ type Job struct {
 	FinishedAt   *time.Time
 }
 
+const (
+	MinPriority = 0
+	MaxPriority = 10
+)
+
 func NewJob(model string, payload []byte, priority int) (*Job, error) {
 	if model == "" {
 		return nil, ErrEmptyModel
+	}
+	if priority < MinPriority || priority > MaxPriority {
+		return nil, ErrInvalidPriority
 	}
 	if !json.Valid(payload) {
 		return nil, ErrInvalidPayload

@@ -8,8 +8,6 @@ import (
 	"github.com/example/jarvis/internal/domain"
 )
 
-// TODO: DTO запросов и ответов HTTP API.
-
 type CreateJobRequest struct {
 	Model    string          `json:"model"`
 	Payload  json.RawMessage `json:"payload"`

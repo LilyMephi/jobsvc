@@ -3,53 +3,69 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/example/jarvis/internal/adapter/postgres"
-	"github.com/example/jarvis/internal/transport/httpapi"
-
 	"log"
 	"net/http"
-	// "os"
 	"os/signal"
 	"syscall"
-	"time"
+
+	"github.com/example/jarvis/internal/adapter/postgres"
+	"github.com/example/jarvis/internal/app"
+	"github.com/example/jarvis/internal/config"
+	"github.com/example/jarvis/internal/transport/httpapi"
+	"github.com/example/jarvis/internal/worker"
 )
 
-// TODO: точка входа сервиса.
-
 func main() {
-	// 1. Инициализация ресурсов (БД, кэш и т.д.)
-	repo, err := postgres.NewRepository()
+	cfg, err := config.Load()
 	if err != nil {
-		panic("Can not connect to data base")
+		log.Fatalf("config: %v", err)
+	}
+
+	repo, err := postgres.NewRepository(cfg.DatabaseURL, cfg.DBMaxConns)
+	if err != nil {
+		log.Fatalf("init repository: %v", err)
 	}
 	defer repo.Close()
 
-	
-	srv := httpapi.CretatServer() // замените на CreateServer, если в названии опечатка
+	workers := worker.NewWorkerManager(cfg.WorkerConcurrency)
+	service := app.NewJobService(repo, workers, nil)
+	handler := httpapi.NewHandler(service)
+	srv := httpapi.CreateServer(handler, httpapi.ServerOptionsFromConfig(cfg))
 
-	// Создаем контекст, который сам отменится при получении SIGINT или SIGTERM
+	errCh := make(chan error)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	go func() {
-		log.Printf("API сервер запущен на %s", srv.Addr)
+		log.Printf("API server listening on %s", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("Ошибка запуска сервера: %v", err)
+			select {
+			case <-ctx.Done():
+				errCh <- ctx.Err()
+			case errCh <- err:
+			}
 		}
 	}()
 
-	// Блокируемся до получения сигнала остановки
+	select {
+	case <-ctx.Done():
+		errCh <- ctx.Err()
+	case err = <-errCh:
+		log.Fatalf("Error while running server: %v", err)
+	}
 	<-ctx.Done()
-	stop() // возвращаем стандартное поведение для повторных сигналов
-	log.Println("Получен сигнал завершения, останавливаем сервер...")
+	stop()
+	log.Println("shutting down...")
 
-	// Даем 10 секунд на завершение активных запросов
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Fatalf("Принудительная остановка сервера: %v", err)
+		log.Printf("server shutdown: %v", err)
+	}
+	if err := workers.Shutdown(); err != nil {
+		log.Printf("worker shutdown: %v", err)
 	}
 
-	log.Println("Сервер успешно остановлен")
+	log.Println("stopped")
 }
