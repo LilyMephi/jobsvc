@@ -27,17 +27,22 @@ func ServerOptionsFromConfig(cfg config.Config) ServerOptions {
 	}
 }
 
-func CreateServer(hendler *Handler, opts ServerOptions) *http.Server {
-	hendler.mux.HandleFunc("GET /", hendler.homeHandler)
-	hendler.mux.HandleFunc("POST /v1/jobs", hendler.createJobHandler)
-	hendler.mux.HandleFunc("GET /v1/jobs/{id}", hendler.getJobsHandler)
-	hendler.mux.HandleFunc("POST /v1/jobs/{id}/cancel", hendler.canceJoblHandler)
-	hendler.mux.HandleFunc("GET /v1/healthz", hendler.healthHandler)
-	hendler.mux.HandleFunc("GET /v1/readyz", hendler.readyHandler)
+func (h *Handler) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", h.homeHandler)
+	mux.HandleFunc("GET /{$}", h.homeHandler)
+	mux.HandleFunc("POST /v1/jobs", h.createJobHandler)
+	mux.HandleFunc("GET /v1/jobs/{id}", h.getJobsHandler)
+	mux.HandleFunc("POST /v1/jobs/{id}/cancel", h.canceJoblHandler)
+	mux.HandleFunc("GET /v1/healthz", h.healthHandler)
+	mux.HandleFunc("GET /v1/readyz", h.readyHandler)
+	return loggingMiddleware(mux)
+}
 
+func CreateServer(hendler http.Handler, opts ServerOptions) *http.Server {
 	return &http.Server{
 		Addr:              opts.Addr,
-		Handler:           loggingMiddleware(hendler.mux),
+		Handler:           hendler,
 		ReadHeaderTimeout: opts.ReadHeaderTimeout,
 		ReadTimeout:       opts.ReadTimeout,
 		WriteTimeout:      opts.WriteTimeout,
