@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/example/jarvis/internal/adapter/postgres"
 	"github.com/example/jarvis/internal/transport/httpapi"
+
 	"log"
 	"net/http"
-	"os"
+	// "os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -15,7 +17,19 @@ import (
 // TODO: точка входа сервиса.
 
 func main() {
-	srv := httpapi.CretatServer()
+	// 1. Инициализация ресурсов (БД, кэш и т.д.)
+	repo, err := postgres.NewRepository()
+	if err != nil {
+		panic("Can not connect to data base")
+	}
+	defer repo.Close()
+
+	
+	srv := httpapi.CretatServer() // замените на CreateServer, если в названии опечатка
+
+	// Создаем контекст, который сам отменится при получении SIGINT или SIGTERM
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
 	go func() {
 		log.Printf("API сервер запущен на %s", srv.Addr)
@@ -24,19 +38,16 @@ func main() {
 		}
 	}()
 
-	// остановка сервера по ctrl + c
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
-	log.Println("Завершение работы сервера...")
+	// Блокируемся до получения сигнала остановки
+	<-ctx.Done()
+	stop() // возвращаем стандартное поведение для повторных сигналов
+	log.Println("Получен сигнал завершения, останавливаем сервер...")
 
-	log.Println("Завершение работы сервера...")
-
-	// Даем активным запросам 10 секунд на завершение
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Даем 10 секунд на завершение активных запросов
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	if err := srv.Shutdown(ctx); err != nil {
+	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Fatalf("Принудительная остановка сервера: %v", err)
 	}
 

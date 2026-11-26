@@ -10,8 +10,8 @@ import (
 	"uuid"
 )
 
-// TODO: реализация порта JobRepository на pgx (условные UPDATE, RowsAffected).
-// Отдельная база сетей чтобы валидировать запрос на запуск
+var ErrTransitionNotApplied = fmt.Errorf("postgres: transition not applied: %w", domain.ErrInvalidTransition)
+
 type Repository struct {
 	db  *pgxpool.Pool
 	cfg *pgxpool.Config
@@ -56,11 +56,20 @@ func createConfig(db_url string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
+func (p *Repository) Ping(ctx context.Context) error {
+	if err := p.db.Ping(ctx); err != nil {
+		return fmt.Errorf("ping database: %w", err)
+	}
+
+	return nil
+}
+
 func (p *Repository) Close() {
 	if p.db != nil {
 		p.db.Close()
 	}
 }
+
 func (p *Repository) Create(ctx context.Context, job *domain.Job) error {
 	select {
 	case <-ctx.Done():
@@ -79,21 +88,36 @@ func (p *Repository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Job, er
 	return GetJobByID(ctx, p.db, id)
 }
 
-func (p *Repository) Transition(ctx context.Context, id uuid.UUID, to domain.JobStatus) (applied bool, err error) {
-	select {
-	case <-ctx.Done():
-	default:
-	}
+func (p *Repository) Transition(ctx context.Context, id uuid.UUID, to domain.JobStatus) (bool, error) {
+	const query = `
+		UPDATE job AS j
+		SET status = $2::job_status,
+		    updated_at = now(),
+		    started_at = CASE
+		                     WHEN $2::job_status = 'running' THEN COALESCE(j.started_at, now())
+		                     ELSE j.started_at
+		                 END,
+		    finished_at = CASE
+		                      WHEN $2::job_status IN ('succeeded', 'failed', 'cancelled') THEN now()
+		                      ELSE j.finished_at
+		                  END
+		WHERE j.id = $1
+		  AND (
+		         (j.status = 'pending'              AND $2::job_status = 'queued')
+		      OR (j.status = 'queued'               AND $2::job_status = 'running')
+		      OR (j.status = 'running'              AND $2::job_status IN ('succeeded', 'failed', 'cancel_requested'))
+		      OR (j.status IN ('pending', 'queued') AND $2::job_status = 'cancelled')
+		      OR (j.status = 'cancel_requested'     AND $2::job_status = 'cancelled')
+		  )`
 
-	job, err := GetJobByID(ctx, p.db, id)
+	tag, err := p.db.Exec(ctx, query, id, string(to))
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("postgres: update job %s status: %w", id, err)
 	}
 
-	is_transite := false
-	if job.TransitionTo(to) {
-		is_transite = true
+	if tag.RowsAffected() == 0 {
+		return false, ErrTransitionNotApplied
 	}
 
-	return is_transite, UpdateJobStatus(ctx, p.db, id, string(to))
+	return true, nil
 }

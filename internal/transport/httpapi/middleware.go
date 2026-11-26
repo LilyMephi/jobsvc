@@ -2,14 +2,11 @@ package httpapi
 
 import (
 	"encoding/json"
-	"github.com/example/jarvis/internal/domain"
 	"log"
 	"net/http"
 	"time"
-	"uuid"
 )
 
-// TODO: middleware (recover, логирование, метрики).
 func loggingMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -18,22 +15,35 @@ func loggingMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func writeJSON(w http.ResponseWriter, code int, Id uuid.UUID, Sts domain.JobStatus, Err *string, StartedAt time.Time, FinishedAt *time.Time) []byte {
+func writeJSON(w http.ResponseWriter, code int, resp any) {
+	body, err := json.Marshal(resp)
+	if err != nil {
+		writeError(w, internal(err))
+		return
+	}
+
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(code)
+	if _, err := w.Write(body); err != nil {
+		log.Printf("httpapi: write response: %v", err)
+	}
+}
 
-	resp := JobResponse{
-		ID:         uuid.New(),
-		Status:     "completed",
-		Error:      Err,
-		StartedAt:  StartedAt,
-		FinishedAt: FinishedAt,
+func writeError(w http.ResponseWriter, err error) {
+	apiErr := MapError(err)
+	if apiErr == nil {
+		return
 	}
 
-	jsn, err := json.Marshal(resp)
-	if err != nil {
-		log.Printf("Ошибка кодирования JSON: %v", err)
+	if apiErr.Status >= http.StatusInternalServerError {
+		log.Printf("httpapi: %d %s: %v", apiErr.Status, apiErr.Code, err)
 	}
 
-	return jsn
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(apiErr.Status)
+
+	resp := ErrorResponse{Error: Error{Code: string(apiErr.Code), Message: apiErr.Message}}
+	if encErr := json.NewEncoder(w).Encode(resp); encErr != nil {
+		log.Printf("httpapi: encode error response: %v", encErr)
+	}
 }

@@ -21,6 +21,16 @@ func NewJobService(repo JobRepository, workers WorkerManager, clock Clock) *JobS
 	return &JobService{repo: repo, workers: workers, clock: clock}
 }
 
+func (s *JobService) Ping(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+
+	return s.repo.Ping(ctx)
+}
+
 func (s *JobService) CreateJob(ctx context.Context, model string, payload []byte, priority int) (*domain.Job, error) {
 	select {
 	case <-ctx.Done():
@@ -38,7 +48,7 @@ func (s *JobService) CreateJob(ctx context.Context, model string, payload []byte
 		return nil, err
 	}
 
-	err = s.workers.Start(ctx, job.ID)
+	err = s.workers.Start(ctx, job.ID, string(payload))
 	return job, err
 }
 

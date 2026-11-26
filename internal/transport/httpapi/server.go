@@ -8,24 +8,22 @@ import (
 	"time"
 )
 
-func CretatServer() *http.Server {
-	mux := http.NewServeMux()
-
-	mux.HandleFunc("GET /", homeHandler)
-	mux.HandleFunc("POST /create", createHandler)
-	mux.HandleFunc("GET /get", getHandler)
-	mux.HandleFunc("GET /cancel", cancelHandler)
-	mux.HandleFunc("GET /health", healthHandler)
-	mux.HandleFunc("GET /ready", readyHandler)
+func CretatServer(hendler *Handler) *http.Server {
+	hendler.mux.HandleFunc("GET /", hendler.homeHandler)
+	hendler.mux.HandleFunc("POST /v1/jobs", hendler.createJobHandler)
+	hendler.mux.HandleFunc("GET /v1/jobs/{id}", hendler.getJobsHandler)
+	hendler.mux.HandleFunc("POST /v1/jobs/{id}/cancel", hendler.canceJoblHandler)
+	hendler.mux.HandleFunc("GET /v1/healthz", hendler.healthHandler)
+	hendler.mux.HandleFunc("GET /ready", hendler.readyHandler)
 
 	server := &http.Server{
 		Addr:              ":8080",
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,  // Защита от медленных заголовков
-		ReadTimeout:       10 * time.Second, // Макс. время чтения всего запроса
-		WriteTimeout:      15 * time.Second, // Макс. время отправки ответа
-		IdleTimeout:       60 * time.Second, // Таймаут Keep-Alive соединений
-		MaxHeaderBytes:    1 << 20,          // Лимит заголовков: 1 МБ
+		Handler:           loggingMiddleware(hendler.mux),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	log.Println("Сервер запущен на http://localhost:8080")

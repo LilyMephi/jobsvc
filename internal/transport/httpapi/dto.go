@@ -1,31 +1,62 @@
 package httpapi
 
 import (
-	"github.com/example/jarvis/internal/domain"
+	"encoding/json"
 	"time"
 	"uuid"
+
+	"github.com/example/jarvis/internal/domain"
 )
 
 // TODO: DTO запросов и ответов HTTP API.
 
 type CreateJobRequest struct {
-	Model    string `json:"model"`
-	Payload  []byte `json:"payload"`
-	Priority int    `json:"priority"`
+	Model    string          `json:"model"`
+	Payload  json.RawMessage `json:"payload"`
+	Priority int             `json:"priority"`
+}
+
+func (r CreateJobRequest) Validate() error {
+	if r.Model == "" {
+		return invalidArgument("model is required", nil)
+	}
+	if len(r.Payload) == 0 || !json.Valid(r.Payload) {
+		return invalidArgument("payload must be valid JSON", nil)
+	}
+	if r.Priority < 0 || r.Priority > 10 {
+		return invalidArgument("priority must be between 0 and 10", nil)
+	}
+	return nil
 }
 
 type JobResponse struct {
 	ID         uuid.UUID        `json:"id"`
 	Status     domain.JobStatus `json:"status"`
 	Error      *string          `json:"error,omitempty"`
-	StartedAt  time.Time        `json:"started_at"`
+	CreatedAt  time.Time        `json:"created_at"`
 	FinishedAt *time.Time       `json:"finished_at,omitempty"`
 }
+
+type JobCancelResponse struct {
+	ID     uuid.UUID        `json:"id"`
+	Status domain.JobStatus `json:"status"`
+}
+
+type HealthResponse struct {
+	Status string `json:"status"`
+}
+
+type HomeResponse struct {
+	Service   string            `json:"service"`
+	Version   string            `json:"version"`
+	Endpoints map[string]string `json:"endpoints"`
+}
+
 type Error struct {
-	Code int    `json:"code"`
-	Mess string `json:"mess"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 type ErrorResponse struct {
-	Err Error `json:"eode"`
+	Error Error `json:"error"`
 }
