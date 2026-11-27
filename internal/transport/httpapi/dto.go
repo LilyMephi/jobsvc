@@ -28,11 +28,14 @@ func (r CreateJobRequest) Validate() error {
 }
 
 type JobResponse struct {
-	ID         uuid.UUID        `json:"id"`
-	Status     domain.JobStatus `json:"status"`
-	Error      *string          `json:"error,omitempty"`
-	CreatedAt  time.Time        `json:"created_at"`
-	FinishedAt *time.Time       `json:"finished_at,omitempty"`
+	ID           uuid.UUID        `json:"id"`
+	Status       domain.JobStatus `json:"status"`
+	AttemptCount int              `json:"attempt_count"`
+	CreatedAt    time.Time        `json:"created_at"`
+	UpdatedAt    time.Time        `json:"updated_at"`
+	StartedAt    *time.Time       `json:"started_at,omitempty"`
+	FinishedAt   *time.Time       `json:"finished_at,omitempty"`
+	Error        *string          `json:"error,omitempty"`
 }
 
 type JobCancelResponse struct {

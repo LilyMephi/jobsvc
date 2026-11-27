@@ -2,27 +2,22 @@ package app
 
 import (
 	"context"
-	"github.com/example/jarvis/internal/domain"
-	"time"
 	"uuid"
+
+	"github.com/example/jarvis/internal/domain"
 )
 
 type JobRepository interface {
 	Ping(ctx context.Context) error
 	Create(ctx context.Context, job *domain.Job) error
 	GetByID(ctx context.Context, id uuid.UUID) (*domain.Job, error)
-	Transition(ctx context.Context, id uuid.UUID, to domain.JobStatus) (applied bool, err error)
+	Cancel(ctx context.Context, id uuid.UUID) (status domain.JobStatus, applied bool, err error)
 }
+
 type WorkerManager interface {
-	Start(ctx context.Context, id uuid.UUID, payload []byte) error
-	Cancel(ctx context.Context, id uuid.UUID) error
-}
-type Clock interface {
-	Now() time.Time
-}
+	AddTask(ctx context.Context, id uuid.UUID, payload []byte) error
 
-type systemClock struct{}
+	Cancel(id uuid.UUID) (found bool, err error)
 
-func (systemClock) Now() time.Time {
-	return time.Now()
+	Shutdown(ctx context.Context) error
 }

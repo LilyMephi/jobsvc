@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 	"uuid"
 
 	"github.com/example/jarvis/internal/app"
@@ -17,7 +16,7 @@ import (
 )
 
 func newHTTPTestHandler(repo *mockRepo, workers *mockWorkers) http.Handler {
-	svc := app.NewJobService(repo, workers, fakeClock{now: time.Now()})
+	svc := app.NewJobService(repo, workers)
 	return httpapi.CreateServer(httpapi.NewHandler(svc).Routes(), httpapi.ServerOptions{Addr: ":0"}).Handler
 }
 
@@ -168,7 +167,7 @@ func TestHTTPCancelJob(t *testing.T) {
 	path := "/v1/jobs/" + id.String() + "/cancel"
 
 	t.Run("running accepted", func(t *testing.T) {
-		repo := &mockRepo{getJob: &domain.Job{ID: id, Status: domain.StatusRunning}, transitionApplied: true}
+		repo := &mockRepo{cancelStatus: domain.StatusCancelRequested, cancelApplied: true}
 		workers := &mockWorkers{}
 		rr := httptest.NewRecorder()
 		newHTTPTestHandler(repo, workers).ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, nil))
@@ -196,7 +195,7 @@ func TestHTTPCancelJob(t *testing.T) {
 	})
 
 	t.Run("pending ok", func(t *testing.T) {
-		repo := &mockRepo{getJob: &domain.Job{ID: id, Status: domain.StatusPending}, transitionApplied: true}
+		repo := &mockRepo{cancelStatus: domain.StatusCancelled, cancelApplied: true}
 		workers := &mockWorkers{}
 		rr := httptest.NewRecorder()
 		newHTTPTestHandler(repo, workers).ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, nil))
@@ -233,7 +232,7 @@ func TestHTTPCancelJob(t *testing.T) {
 	})
 
 	t.Run("worker cancel error is internal", func(t *testing.T) {
-		repo := &mockRepo{getJob: &domain.Job{ID: id, Status: domain.StatusRunning}, transitionApplied: true}
+		repo := &mockRepo{cancelStatus: domain.StatusCancelRequested, cancelApplied: true}
 		workers := &mockWorkers{cancelErr: errors.New("cancel failed")}
 		rr := httptest.NewRecorder()
 		newHTTPTestHandler(repo, workers).ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, nil))
@@ -251,6 +250,35 @@ func TestHTTPCancelJob(t *testing.T) {
 			t.Fatalf("status = %d, want 400", rr.Code)
 		}
 	})
+}
+
+func TestHTTPCreateJobBodyLimit(t *testing.T) {
+	body := `{"model":"m","payload":"` + strings.Repeat("a", 1<<20) + `"}`
+	rr := httptest.NewRecorder()
+
+	newHTTPTestHandler(&mockRepo{}, &mockWorkers{}).
+		ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/jobs", strings.NewReader(body)))
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rr.Code)
+	}
+}
+
+func TestHTTPMetrics(t *testing.T) {
+	rr := httptest.NewRecorder()
+	newHTTPTestHandler(&mockRepo{}, &mockWorkers{}).
+		ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rr.Code)
+	}
+	body := rr.Body.String()
+	if !strings.Contains(body, "jobs_created_total") {
+		t.Fatalf("metrics body does not contain jobs_created_total:\n%s", body)
+	}
+	if !strings.Contains(body, "http_requests_total") {
+		t.Fatalf("metrics body does not contain http_requests_total:\n%s", body)
+	}
 }
 
 func TestHTTPHealthAndReady(t *testing.T) {

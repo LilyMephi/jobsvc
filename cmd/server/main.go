@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,10 +16,10 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		log.Printf("server stopped with error: %v", err)
+		slog.Error("server stopped with error", "error", err)
 		os.Exit(1)
 	}
-	log.Println("server stopped")
+	slog.Info("server stopped")
 }
 
 func run() error {
@@ -27,6 +27,8 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+
+	configureLogging(cfg.LogLevel)
 
 	repo, err := bootstrap.NewRepository(cfg)
 	if err != nil {
@@ -43,13 +45,13 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("API server listening on %s", srv.Addr)
+		slog.Info("api server listening", "addr", srv.Addr)
 		errCh <- srv.ListenAndServe()
 	}()
 
 	select {
 	case <-ctx.Done():
-		log.Println("shutdown signal received")
+		slog.Info("shutdown signal received")
 	case err := <-errCh:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return fmt.Errorf("serve: %w", err)
@@ -69,4 +71,20 @@ func run() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+func configureLogging(level string) {
+	var lvl slog.Level
+	switch level {
+	case "debug":
+		lvl = slog.LevelDebug
+	case "warn":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	default:
+		lvl = slog.LevelInfo
+	}
+
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: lvl})))
 }

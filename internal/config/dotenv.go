@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// loadDotEnv подгружает переменные из файла .env.
-// Уже заданные в окружении переменные не перезаписываются,
-// отсутствие файла ошибкой не считается.
+// loadDotEnv loads variables from a .env file.
+// Variables already present in the environment are not overwritten.
+// A missing file is not treated as an error.
 func loadDotEnv(path string) error {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {

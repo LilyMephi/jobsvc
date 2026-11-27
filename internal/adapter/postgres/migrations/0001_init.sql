@@ -8,13 +8,13 @@ EXCEPTION
     WHEN duplicate_object THEN NULL;
 END $$;
 
-CREATE TABLE IF NOT EXISTS job (
+CREATE TABLE IF NOT EXISTS jobs (
   id UUID PRIMARY KEY,
-  model_name TEXT NOT NULL, 
+  model TEXT NOT NULL,
   payload JSONB NOT NULL,
   status job_status NOT NULL,
   priority INT NOT NULL DEFAULT 0 CHECK (priority BETWEEN 0 AND 10),
-  version_job INT NOT NULL DEFAULT 0,
+  version BIGINT NOT NULL DEFAULT 0,
   attempt_count INTEGER NOT NULL DEFAULT 0,
   error_message TEXT,
   created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -24,49 +24,5 @@ CREATE TABLE IF NOT EXISTS job (
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_active
-    ON job (priority DESC, created_at)
+    ON jobs (priority DESC, created_at)
     WHERE status IN ('pending','queued');
-
-
-DROP FUNCTION IF EXISTS insert_job(TEXT, JSONB, job_status, INT);
-
-CREATE OR REPLACE FUNCTION insert_job(
-    p_id UUID,
-    p_model_name TEXT,
-    p_payload JSONB,
-    p_status job_status,
-    p_priority INT DEFAULT 0
-)
-RETURNS job
-LANGUAGE sql
-AS $$
-    INSERT INTO job (id, model_name, payload, status, priority, version_job, created_at, updated_at)
-    VALUES (p_id, p_model_name, p_payload, p_status, p_priority, 1, now(), now())
-    RETURNING *;
-$$;
-
-
-DROP FUNCTION IF EXISTS update_order_status(UUID, job_status);
-
-CREATE OR REPLACE FUNCTION update_order_status(id UUID, stat job_status)
-RETURNS INTEGER AS $$
-DECLARE
-    affected INTEGER;
-BEGIN
-    UPDATE job AS j
-    SET status = stat,
-        updated_at = now(),
-        version_job = j.version_job + 1
-    WHERE j.id = update_order_status.id
-      AND (
-             (j.status = 'pending'  AND stat = 'queued')
-          OR (j.status = 'queued'   AND stat = 'running')
-          OR (j.status = 'running'  AND stat IN ('succeeded', 'failed', 'cancel_requested'))
-          OR (j.status IN ('pending', 'queued') AND stat = 'cancelled')
-          OR (j.status = 'cancel_requested' AND stat = 'cancelled')
-      );
-
-    GET DIAGNOSTICS affected = ROW_COUNT;
-    RETURN affected;
-END;
-$$ LANGUAGE plpgsql;

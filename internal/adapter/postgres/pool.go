@@ -4,20 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+	"uuid"
+
 	"github.com/example/jarvis/internal/domain"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"time"
-	"uuid"
 )
 
 type Job struct {
 	ID           uuid.UUID  `db:"id"`
-	Model        string     `db:"model_name"`
+	Model        string     `db:"model"`
 	Payload      []byte     `db:"payload"`
 	Status       string     `db:"status"`
 	Priority     int        `db:"priority"`
-	Version      int64      `db:"version_job"`
+	Version      int64      `db:"version"`
 	AttemptCount int        `db:"attempt_count"`
 	ErrorMessage *string    `db:"error_message"`
 	CreatedAt    time.Time  `db:"created_at"`
@@ -26,49 +27,24 @@ type Job struct {
 	FinishedAt   *time.Time `db:"finished_at"`
 }
 
-func CreateJob(ctx context.Context, pool *pgxpool.Pool, job *domain.Job) error {
-	query := `SELECT insert_job($1, $2, $3, $4::job_status, $5)`
-
-	if _, err := pool.Exec(ctx, query, job.ID, job.Model, job.Payload, job.Status, job.Priority); err != nil {
-		return fmt.Errorf("execute insert_job: %w", err)
-	}
-
-	return nil
-}
-
-func UpdateJobStatus(ctx context.Context, pool *pgxpool.Pool, jobID uuid.UUID, newStatus string) error {
-	query := `SELECT update_order_status($1, $2::job_status)`
-
-	var affected int
-	if err := pool.QueryRow(ctx, query, jobID, newStatus).Scan(&affected); err != nil {
-		return fmt.Errorf("ошибка обновления статуса задачи %s: %w", jobID, err)
-	}
-	if affected == 0 {
-		return fmt.Errorf("переход в статус %s для задачи %s не применён: %w", newStatus, jobID, pgx.ErrNoRows)
-	}
-
-	return nil
-}
-
 func GetJobByID(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (*domain.Job, error) {
-	query := `
-		SELECT id, model_name, payload, status, priority, version_job, attempt_count, error_message,
+	const query = `
+		SELECT id, model, payload, status, priority, version, attempt_count, error_message,
 		       created_at, updated_at, started_at, finished_at
-		FROM job
-		WHERE id = $1
-	`
+		FROM jobs
+		WHERE id = $1`
 
 	rows, err := pool.Query(ctx, query, id)
 	if err != nil {
-		return &domain.Job{}, fmt.Errorf("ошибка выполнения запроса: %w", err)
+		return nil, fmt.Errorf("query job %s: %w", id, err)
 	}
 
 	job, err := pgx.CollectOneRow(rows, pgx.RowToStructByName[Job])
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return &domain.Job{}, err
+			return nil, err
 		}
-		return &domain.Job{}, fmt.Errorf("ошибка маппинга строки: %w", err)
+		return nil, fmt.Errorf("map job %s: %w", id, err)
 	}
 
 	return &domain.Job{

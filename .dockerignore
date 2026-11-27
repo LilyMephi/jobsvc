@@ -1,3 +1,10 @@
 .git
+.gitignore
 docs
 *.md
+.env
+tests
+bin
+dist
+*.out
+*.test

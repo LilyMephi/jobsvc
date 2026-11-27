@@ -11,8 +11,7 @@ import (
 	"github.com/example/jarvis/internal/worker"
 )
 
-// ServerOptions переводит config.Config в httpapi.ServerOptions.
-// Значения по умолчанию и валидация — ответственность config.
+// ServerOptions maps the application config to HTTP server options.
 func ServerOptions(cfg config.Config) httpapi.ServerOptions {
 	return httpapi.ServerOptions{
 		Addr:              cfg.HTTPAddr,
@@ -33,11 +32,15 @@ func NewRepository(cfg config.Config) (*postgres.Repository, error) {
 }
 
 func NewWorkerManager(cfg config.Config, store worker.JobStore) *worker.WorkerManager {
-	return worker.NewWorkerManager(cfg.WorkerConcurrency, worker.WithJobStore(store))
+	return worker.NewWorkerManager(
+		cfg.WorkerConcurrency,
+		worker.WithJobStore(store),
+		worker.WithShutdownTimeout(cfg.ShutdownTimeout),
+	)
 }
 
 func NewHandler(repo *postgres.Repository, workers *worker.WorkerManager) *httpapi.Handler {
-	service := app.NewJobService(repo, workers, nil)
+	service := app.NewJobService(repo, workers)
 	return httpapi.NewHandler(service)
 }
 

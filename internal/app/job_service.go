@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"uuid"
 
 	"github.com/example/jarvis/internal/domain"
@@ -11,21 +10,16 @@ import (
 type JobService struct {
 	repo    JobRepository
 	workers WorkerManager
-	clock   Clock
 }
 
-func NewJobService(repo JobRepository, workers WorkerManager, clock Clock) *JobService {
-	if clock == nil {
-		clock = systemClock{}
-	}
-	return &JobService{repo: repo, workers: workers, clock: clock}
+func NewJobService(repo JobRepository, workers WorkerManager) *JobService {
+	return &JobService{repo: repo, workers: workers}
 }
 
 func (s *JobService) Ping(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-
 	return s.repo.Ping(ctx)
 }
 
@@ -39,8 +33,10 @@ func (s *JobService) CreateJob(ctx context.Context, model string, payload []byte
 		return nil, err
 	}
 
-	err = s.repo.Create(ctx, job)
-	if err != nil {
+	// The local worker manager has no separate scheduler, so a new job is
+	// persisted directly in queued state and handed to a worker right away.
+	job.Status = domain.StatusQueued
+	if err := s.repo.Create(ctx, job); err != nil {
 		return nil, err
 	}
 
@@ -55,7 +51,6 @@ func (s *JobService) GetJob(ctx context.Context, id uuid.UUID) (*domain.Job, err
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-
 	return s.repo.GetByID(ctx, id)
 }
 
@@ -64,43 +59,23 @@ func (s *JobService) CancelJob(ctx context.Context, id uuid.UUID) (domain.JobSta
 		return domain.StatusFailed, err
 	}
 
-	job, err := s.repo.GetByID(ctx, id)
+	status, applied, err := s.repo.Cancel(ctx, id)
 	if err != nil {
-		return domain.StatusFailed, err
-	}
-
-	switch job.Status {
-	case domain.StatusCancelled:
-		return domain.StatusCancelled, nil
-	case domain.StatusCancelRequested:
-		return domain.StatusCancelRequested, nil
-	case domain.StatusSucceeded, domain.StatusFailed:
-		return domain.StatusFailed, ErrCancelFailed
-	}
-
-	target := domain.StatusCancelled
-	if job.Status == domain.StatusRunning {
-		target = domain.StatusCancelRequested
-	}
-
-	applied, err := s.repo.Transition(ctx, id, target)
-	if err != nil {
-		if errors.Is(err, domain.ErrInvalidTransition) {
-			return s.cancelAfterRace(ctx, id)
-		}
 		return domain.StatusFailed, err
 	}
 	if !applied {
-		return domain.StatusFailed, ErrCancelFailed
+		return s.cancelAfterRace(ctx, id)
 	}
 
-	if target == domain.StatusCancelRequested {
+	// Signal the worker only when the database really moved the job to
+	// cancel_requested; pending/queued jobs are cancelled without a signal.
+	if status == domain.StatusCancelRequested {
 		if err := s.workers.Cancel(ctx, id); err != nil {
 			return domain.StatusFailed, err
 		}
 	}
 
-	return target, nil
+	return status, nil
 }
 
 func (s *JobService) cancelAfterRace(ctx context.Context, id uuid.UUID) (domain.JobStatus, error) {

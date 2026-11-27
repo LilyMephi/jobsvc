@@ -83,7 +83,7 @@ func MapError(err error) *APIError {
 		return conflict("invalid state transition", err)
 	case errors.Is(err, pgx.ErrNoRows):
 		return notFound("job not found", err)
-	case errors.Is(err, app.ErrContextStopped):
+	case errors.Is(err, app.ErrWorkerUnavailable):
 		return unavailable("service is shutting down", err)
 	case errors.Is(err, context.DeadlineExceeded):
 		return unavailable("request timed out", err)

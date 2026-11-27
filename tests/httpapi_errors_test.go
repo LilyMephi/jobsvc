@@ -25,7 +25,7 @@ func TestHTTPMapError(t *testing.T) {
 		{name: "invalid transition", err: domain.ErrInvalidTransition, wantStatus: 409, wantCode: httpapi.CodeConflict},
 		{name: "cancel failed", err: app.ErrCancelFailed, wantStatus: 409, wantCode: httpapi.CodeConflict},
 		{name: "no rows", err: pgx.ErrNoRows, wantStatus: 404, wantCode: httpapi.CodeNotFound},
-		{name: "context stopped", err: app.ErrContextStopped, wantStatus: 503, wantCode: httpapi.CodeUnavailable},
+		{name: "context stopped", err: app.ErrWorkerUnavailable, wantStatus: 503, wantCode: httpapi.CodeUnavailable},
 		{name: "deadline exceeded", err: context.DeadlineExceeded, wantStatus: 503, wantCode: httpapi.CodeUnavailable},
 		{name: "unique violation", err: &pgconn.PgError{Code: "23505"}, wantStatus: 409, wantCode: httpapi.CodeConflict},
 		{name: "data exception", err: &pgconn.PgError{Code: "22P02"}, wantStatus: 400, wantCode: httpapi.CodeInvalidArgument},

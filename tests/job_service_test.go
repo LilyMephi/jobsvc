@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -14,27 +13,22 @@ import (
 	"github.com/example/jarvis/internal/domain"
 )
 
-type fakeClock struct {
-	now time.Time
-}
-
-func (c fakeClock) Now() time.Time { return c.now }
-
 type mockRepo struct {
-	mu                sync.Mutex
-	pingErr           error
-	dbTime            time.Time
-	createCalls       int
-	createErr         error
-	created           []*domain.Job
-	getCalls          int
-	getJob            *domain.Job
-	getJobs           []*domain.Job
-	getErr            error
-	getFn             func(call int) (*domain.Job, error)
-	transitionCalls   int
-	transitionApplied bool
-	transitionErr     error
+	mu            sync.Mutex
+	pingErr       error
+	dbTime        time.Time
+	createCalls   int
+	createErr     error
+	created       []*domain.Job
+	getCalls      int
+	getJob        *domain.Job
+	getJobs       []*domain.Job
+	getErr        error
+	getFn         func(call int) (*domain.Job, error)
+	cancelCalls   int
+	cancelStatus  domain.JobStatus
+	cancelApplied bool
+	cancelErr     error
 }
 
 func (r *mockRepo) Ping(_ context.Context) error {
@@ -70,11 +64,11 @@ func (r *mockRepo) GetByID(_ context.Context, _ uuid.UUID) (*domain.Job, error) 
 	return r.getJob, r.getErr
 }
 
-func (r *mockRepo) Transition(_ context.Context, _ uuid.UUID, _ domain.JobStatus) (bool, error) {
+func (r *mockRepo) Cancel(_ context.Context, _ uuid.UUID) (domain.JobStatus, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.transitionCalls++
-	return r.transitionApplied, r.transitionErr
+	r.cancelCalls++
+	return r.cancelStatus, r.cancelApplied, r.cancelErr
 }
 
 type mockWorkers struct {
@@ -105,7 +99,7 @@ func TestJobServiceCreateJobSuccess(t *testing.T) {
 	now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
 	repo := &mockRepo{dbTime: now}
 	workers := &mockWorkers{}
-	svc := app.NewJobService(repo, workers, fakeClock{now: now})
+	svc := app.NewJobService(repo, workers)
 
 	payload := []byte(`{"file_id":"12345"}`)
 	job, err := svc.CreateJob(context.Background(), "m", payload, 5)
@@ -115,8 +109,8 @@ func TestJobServiceCreateJobSuccess(t *testing.T) {
 	if job == nil {
 		t.Fatal("job is nil")
 	}
-	if job.Status != domain.StatusPending {
-		t.Fatalf("status = %q, want pending", job.Status)
+	if job.Status != domain.StatusQueued {
+		t.Fatalf("status = %q, want queued", job.Status)
 	}
 	if job.Priority != 5 {
 		t.Fatalf("priority = %d, want 5", job.Priority)
@@ -150,7 +144,6 @@ func TestJobServiceCreateJobSuccess(t *testing.T) {
 func TestJobServiceCreateJobErrors(t *testing.T) {
 	errRepo := errors.New("repo failed")
 	errStart := errors.New("start failed")
-	now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
 
 	tests := []struct {
 		name       string
@@ -176,7 +169,7 @@ func TestJobServiceCreateJobErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := &mockRepo{createErr: tt.repoErr}
 			workers := &mockWorkers{startErr: tt.startErr}
-			svc := app.NewJobService(repo, workers, fakeClock{now: now})
+			svc := app.NewJobService(repo, workers)
 
 			job, err := svc.CreateJob(context.Background(), tt.model, tt.payload, tt.priority)
 			if !errors.Is(err, tt.wantErr) {
@@ -206,7 +199,7 @@ func TestJobServiceCreateJobErrors(t *testing.T) {
 func TestJobServiceCreateJobContextCanceled(t *testing.T) {
 	repo := &mockRepo{}
 	workers := &mockWorkers{}
-	svc := app.NewJobService(repo, workers, fakeClock{now: time.Now()})
+	svc := app.NewJobService(repo, workers)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -227,24 +220,10 @@ func TestJobServiceCreateJobContextCanceled(t *testing.T) {
 	}
 }
 
-func TestJobServiceNilClock(t *testing.T) {
-	repo := &mockRepo{}
-	workers := &mockWorkers{}
-	svc := app.NewJobService(repo, workers, nil)
-
-	job, err := svc.CreateJob(context.Background(), "m", []byte(`{}`), 0)
-	if err != nil {
-		t.Fatalf("unexpected error %v", err)
-	}
-	if job == nil {
-		t.Fatal("job is nil")
-	}
-}
-
 func TestJobServiceGetJob(t *testing.T) {
 	want := &domain.Job{Status: domain.StatusRunning}
 	repo := &mockRepo{getJob: want}
-	svc := app.NewJobService(repo, &mockWorkers{}, fakeClock{now: time.Now()})
+	svc := app.NewJobService(repo, &mockWorkers{})
 
 	got, err := svc.GetJob(context.Background(), want.ID)
 	if err != nil {
@@ -258,7 +237,7 @@ func TestJobServiceGetJob(t *testing.T) {
 func TestJobServiceGetJobErrors(t *testing.T) {
 	errGet := errors.New("get failed")
 	repo := &mockRepo{getErr: errGet}
-	svc := app.NewJobService(repo, &mockWorkers{}, fakeClock{now: time.Now()})
+	svc := app.NewJobService(repo, &mockWorkers{})
 
 	got, err := svc.GetJob(context.Background(), uuid.Nil())
 	if !errors.Is(err, errGet) {
@@ -271,7 +250,7 @@ func TestJobServiceGetJobErrors(t *testing.T) {
 
 func TestJobServiceGetJobContextCanceled(t *testing.T) {
 	repo := &mockRepo{}
-	svc := app.NewJobService(repo, &mockWorkers{}, fakeClock{now: time.Now()})
+	svc := app.NewJobService(repo, &mockWorkers{})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -286,7 +265,7 @@ func TestJobServiceGetJobContextCanceled(t *testing.T) {
 }
 
 func TestJobServiceCancelJobContextCanceled(t *testing.T) {
-	svc := app.NewJobService(&mockRepo{}, &mockWorkers{}, fakeClock{now: time.Now()})
+	svc := app.NewJobService(&mockRepo{}, &mockWorkers{})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -301,9 +280,8 @@ func TestJobServiceCancelJobContextCanceled(t *testing.T) {
 }
 
 func TestJobServiceCancelJobErrors(t *testing.T) {
-	errGet := errors.New("get failed")
-	errTransition := errors.New("transition failed")
 	errCancel := errors.New("cancel failed")
+	errWorker := errors.New("worker cancel failed")
 
 	tests := []struct {
 		name       string
@@ -313,31 +291,24 @@ func TestJobServiceCancelJobErrors(t *testing.T) {
 		wantStatus domain.JobStatus
 	}{
 		{
-			name:       "get error",
-			repo:       &mockRepo{getErr: errGet},
+			name:       "repository cancel error",
+			repo:       &mockRepo{cancelErr: errCancel},
 			workers:    &mockWorkers{},
-			wantErr:    errGet,
-			wantStatus: domain.StatusFailed,
-		},
-		{
-			name:       "transition error",
-			repo:       &mockRepo{getJob: &domain.Job{Status: domain.StatusPending}, transitionErr: errTransition},
-			workers:    &mockWorkers{},
-			wantErr:    errTransition,
+			wantErr:    errCancel,
 			wantStatus: domain.StatusFailed,
 		},
 		{
 			name:       "worker cancel error",
-			repo:       &mockRepo{getJob: &domain.Job{Status: domain.StatusRunning}, transitionApplied: true},
-			workers:    &mockWorkers{cancelErr: errCancel},
-			wantErr:    errCancel,
+			repo:       &mockRepo{cancelStatus: domain.StatusCancelRequested, cancelApplied: true},
+			workers:    &mockWorkers{cancelErr: errWorker},
+			wantErr:    errWorker,
 			wantStatus: domain.StatusFailed,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := app.NewJobService(tt.repo, tt.workers, fakeClock{now: time.Now()})
+			svc := app.NewJobService(tt.repo, tt.workers)
 			status, err := svc.CancelJob(context.Background(), uuid.Nil())
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("error = %v, want %v", err, tt.wantErr)
@@ -350,15 +321,12 @@ func TestJobServiceCancelJobErrors(t *testing.T) {
 }
 
 func TestJobServiceCancelJobSuccess(t *testing.T) {
-	now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
-
-	t.Run("pending moves to cancelled without worker signal", func(t *testing.T) {
-		job := &domain.Job{Status: domain.StatusPending, Version: 1}
-		repo := &mockRepo{getJob: job, transitionApplied: true}
+	t.Run("queued moves to cancelled without worker signal", func(t *testing.T) {
+		repo := &mockRepo{cancelStatus: domain.StatusCancelled, cancelApplied: true}
 		workers := &mockWorkers{}
-		svc := app.NewJobService(repo, workers, fakeClock{now: now})
+		svc := app.NewJobService(repo, workers)
 
-		status, err := svc.CancelJob(context.Background(), job.ID)
+		status, err := svc.CancelJob(context.Background(), uuid.Nil())
 		if err != nil {
 			t.Fatalf("unexpected error %v", err)
 		}
@@ -374,12 +342,11 @@ func TestJobServiceCancelJobSuccess(t *testing.T) {
 	})
 
 	t.Run("running moves to cancel_requested and signals worker", func(t *testing.T) {
-		job := &domain.Job{Status: domain.StatusRunning, Version: 1}
-		repo := &mockRepo{getJob: job, transitionApplied: true}
+		repo := &mockRepo{cancelStatus: domain.StatusCancelRequested, cancelApplied: true}
 		workers := &mockWorkers{}
-		svc := app.NewJobService(repo, workers, fakeClock{now: now})
+		svc := app.NewJobService(repo, workers)
 
-		status, err := svc.CancelJob(context.Background(), job.ID)
+		status, err := svc.CancelJob(context.Background(), uuid.Nil())
 		if err != nil {
 			t.Fatalf("unexpected error %v", err)
 		}
@@ -396,8 +363,6 @@ func TestJobServiceCancelJobSuccess(t *testing.T) {
 }
 
 func TestJobServiceCancelJobIdempotent(t *testing.T) {
-	now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
-
 	tests := []struct {
 		name       string
 		status     domain.JobStatus
@@ -412,9 +377,12 @@ func TestJobServiceCancelJobIdempotent(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo := &mockRepo{getJob: &domain.Job{Status: tt.status}}
+			repo := &mockRepo{
+				cancelApplied: false,
+				getJob:        &domain.Job{Status: tt.status},
+			}
 			workers := &mockWorkers{}
-			svc := app.NewJobService(repo, workers, fakeClock{now: now})
+			svc := app.NewJobService(repo, workers)
 
 			status, err := svc.CancelJob(context.Background(), uuid.Nil())
 			if !errors.Is(err, tt.wantErr) {
@@ -423,11 +391,23 @@ func TestJobServiceCancelJobIdempotent(t *testing.T) {
 			if status != tt.wantStatus {
 				t.Fatalf("status = %q, want %q", status, tt.wantStatus)
 			}
+
 			repo.mu.Lock()
-			transitionCalls := repo.transitionCalls
+			cancelCalls := repo.cancelCalls
+			getCalls := repo.getCalls
 			repo.mu.Unlock()
-			if transitionCalls != 0 {
-				t.Fatalf("repo.Transition calls = %d, want 0", transitionCalls)
+			if cancelCalls != 1 {
+				t.Fatalf("repo.Cancel calls = %d, want 1", cancelCalls)
+			}
+			if getCalls != 1 {
+				t.Fatalf("repo.GetByID calls = %d, want 1", getCalls)
+			}
+
+			workers.mu.Lock()
+			workerCancelCalls := workers.cancelCalls
+			workers.mu.Unlock()
+			if workerCancelCalls != 0 {
+				t.Fatalf("workers.Cancel calls = %d, want 0", workerCancelCalls)
 			}
 		})
 	}
@@ -435,11 +415,11 @@ func TestJobServiceCancelJobIdempotent(t *testing.T) {
 
 func TestJobServiceCancelJobNotApplied(t *testing.T) {
 	repo := &mockRepo{
-		getJob:            &domain.Job{Status: domain.StatusQueued},
-		transitionApplied: false,
+		cancelApplied: false,
+		getJob:        &domain.Job{Status: domain.StatusQueued},
 	}
 	workers := &mockWorkers{}
-	svc := app.NewJobService(repo, workers, fakeClock{now: time.Now()})
+	svc := app.NewJobService(repo, workers)
 
 	status, err := svc.CancelJob(context.Background(), uuid.Nil())
 	if !errors.Is(err, app.ErrCancelFailed) {
@@ -456,10 +436,7 @@ func TestJobServiceCancelJobNotApplied(t *testing.T) {
 	}
 }
 
-func TestJobServiceCancelJobRace(t *testing.T) {
-	now := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
-	raceErr := fmt.Errorf("transition: %w", domain.ErrInvalidTransition)
-
+func TestJobServiceCancelJobAfterRace(t *testing.T) {
 	tests := []struct {
 		name       string
 		second     domain.JobStatus
@@ -474,14 +451,11 @@ func TestJobServiceCancelJobRace(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			repo := &mockRepo{
-				getJobs: []*domain.Job{
-					{Status: domain.StatusRunning},
-					{Status: tt.second},
-				},
-				transitionErr: raceErr,
+				cancelApplied: false,
+				getJobs:       []*domain.Job{{Status: tt.second}},
 			}
 			workers := &mockWorkers{}
-			svc := app.NewJobService(repo, workers, fakeClock{now: now})
+			svc := app.NewJobService(repo, workers)
 
 			status, err := svc.CancelJob(context.Background(), uuid.Nil())
 			if !errors.Is(err, tt.wantErr) {
@@ -493,20 +467,20 @@ func TestJobServiceCancelJobRace(t *testing.T) {
 
 			repo.mu.Lock()
 			getCalls := repo.getCalls
-			transitionCalls := repo.transitionCalls
+			cancelCalls := repo.cancelCalls
 			repo.mu.Unlock()
-			if getCalls != 2 {
-				t.Fatalf("repo.GetByID calls = %d, want 2", getCalls)
+			if getCalls != 1 {
+				t.Fatalf("repo.GetByID calls = %d, want 1", getCalls)
 			}
-			if transitionCalls != 1 {
-				t.Fatalf("repo.Transition calls = %d, want 1", transitionCalls)
+			if cancelCalls != 1 {
+				t.Fatalf("repo.Cancel calls = %d, want 1", cancelCalls)
 			}
 
 			workers.mu.Lock()
-			cancelCalls := workers.cancelCalls
+			workerCancelCalls := workers.cancelCalls
 			workers.mu.Unlock()
-			if cancelCalls != 0 {
-				t.Fatalf("workers.Cancel calls = %d, want 0", cancelCalls)
+			if workerCancelCalls != 0 {
+				t.Fatalf("workers.Cancel calls = %d, want 0", workerCancelCalls)
 			}
 		})
 	}
@@ -514,17 +488,13 @@ func TestJobServiceCancelJobRace(t *testing.T) {
 
 func TestJobServiceCancelJobRaceReadError(t *testing.T) {
 	errGet := errors.New("get failed")
-	raceErr := fmt.Errorf("transition: %w", domain.ErrInvalidTransition)
 	repo := &mockRepo{
+		cancelApplied: false,
 		getFn: func(call int) (*domain.Job, error) {
-			if call == 1 {
-				return &domain.Job{Status: domain.StatusRunning}, nil
-			}
 			return nil, errGet
 		},
-		transitionErr: raceErr,
 	}
-	svc := app.NewJobService(repo, &mockWorkers{}, fakeClock{now: time.Now()})
+	svc := app.NewJobService(repo, &mockWorkers{})
 
 	status, err := svc.CancelJob(context.Background(), uuid.Nil())
 	if !errors.Is(err, errGet) {
@@ -539,21 +509,21 @@ func TestJobServicePing(t *testing.T) {
 	errPing := errors.New("ping failed")
 
 	t.Run("ok", func(t *testing.T) {
-		svc := app.NewJobService(&mockRepo{}, &mockWorkers{}, fakeClock{now: time.Now()})
+		svc := app.NewJobService(&mockRepo{}, &mockWorkers{})
 		if err := svc.Ping(context.Background()); err != nil {
 			t.Fatalf("unexpected error %v", err)
 		}
 	})
 
 	t.Run("error", func(t *testing.T) {
-		svc := app.NewJobService(&mockRepo{pingErr: errPing}, &mockWorkers{}, fakeClock{now: time.Now()})
+		svc := app.NewJobService(&mockRepo{pingErr: errPing}, &mockWorkers{})
 		if err := svc.Ping(context.Background()); !errors.Is(err, errPing) {
 			t.Fatalf("error = %v, want %v", err, errPing)
 		}
 	})
 
 	t.Run("context canceled", func(t *testing.T) {
-		svc := app.NewJobService(&mockRepo{}, &mockWorkers{}, fakeClock{now: time.Now()})
+		svc := app.NewJobService(&mockRepo{}, &mockWorkers{})
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		if err := svc.Ping(ctx); !errors.Is(err, context.Canceled) {

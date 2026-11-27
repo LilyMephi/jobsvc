@@ -18,17 +18,18 @@ func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", h.homeHandler)
 	mux.HandleFunc("POST /v1/jobs", h.createJobHandler)
-	mux.HandleFunc("GET /v1/jobs/{id}", h.getJobsHandler)
-	mux.HandleFunc("POST /v1/jobs/{id}/cancel", h.canceJoblHandler)
+	mux.HandleFunc("GET /v1/jobs/{id}", h.getJobHandler)
+	mux.HandleFunc("POST /v1/jobs/{id}/cancel", h.cancelJobHandler)
 	mux.HandleFunc("GET /v1/healthz", h.healthHandler)
 	mux.HandleFunc("GET /v1/readyz", h.readyHandler)
-	return recoverMiddleware(loggingMiddleware(mux))
+	mux.Handle("GET /metrics", defaultMetrics)
+	return loggingMiddleware(recoverMiddleware(mux))
 }
 
-func CreateServer(hendler http.Handler, opts ServerOptions) *http.Server {
+func CreateServer(handler http.Handler, opts ServerOptions) *http.Server {
 	return &http.Server{
 		Addr:              opts.Addr,
-		Handler:           hendler,
+		Handler:           handler,
 		ReadHeaderTimeout: opts.ReadHeaderTimeout,
 		ReadTimeout:       opts.ReadTimeout,
 		WriteTimeout:      opts.WriteTimeout,

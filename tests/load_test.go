@@ -15,7 +15,7 @@ func TestLoadCreateJobConcurrent(t *testing.T) {
 
 	repo := &mockRepo{}
 	work := &mockWorkers{}
-	svc := app.NewJobService(repo, work, fakeClock{})
+	svc := app.NewJobService(repo, work)
 
 	var wg sync.WaitGroup
 	errs := make(chan error, workers)
