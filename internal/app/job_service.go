@@ -12,6 +12,11 @@ type JobService struct {
 	workers WorkerManager
 }
 
+type Runner interface {
+	ID() uuid.UUID
+	Run() error
+}
+
 func NewJobService(repo JobRepository, workers WorkerManager) *JobService {
 	return &JobService{repo: repo, workers: workers}
 }
@@ -40,7 +45,7 @@ func (s *JobService) CreateJob(ctx context.Context, model string, payload []byte
 		return nil, err
 	}
 
-	if err := s.workers.Start(ctx, job.ID, job.Payload); err != nil {
+	if err := s.workers.AddTask(ctx, job.ID, job.Payload); err != nil {
 		return job, err
 	}
 
@@ -70,7 +75,7 @@ func (s *JobService) CancelJob(ctx context.Context, id uuid.UUID) (domain.JobSta
 	// Signal the worker only when the database really moved the job to
 	// cancel_requested; pending/queued jobs are cancelled without a signal.
 	if status == domain.StatusCancelRequested {
-		if err := s.workers.Cancel(ctx, id); err != nil {
+		if _, err := s.workers.Cancel(id); err != nil {
 			return domain.StatusFailed, err
 		}
 	}

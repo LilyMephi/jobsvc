@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -31,12 +32,21 @@ func NewRepository(cfg config.Config) (*postgres.Repository, error) {
 	return repo, nil
 }
 
-func NewWorkerManager(cfg config.Config, store worker.JobStore) *worker.WorkerManager {
-	return worker.NewWorkerManager(
+func NewWorkerManager(cfg config.Config, repo *postgres.Repository) (*worker.WorkerManager, error) {
+	if repo == nil {
+		return nil, errors.New("bootstrap: repository is nil")
+	}
+
+	progressStore := postgres.NewJobProgressStore(repo)
+	manager := worker.NewWorkerManager(
 		cfg.WorkerConcurrency,
-		worker.WithJobStore(store),
-		worker.WithShutdownTimeout(cfg.ShutdownTimeout),
+		worker.WithJobProgress(progressStore),
 	)
+	if manager == nil {
+		return nil, errors.New("bootstrap: worker manager is nil")
+	}
+
+	return manager, nil
 }
 
 func NewHandler(repo *postgres.Repository, workers *worker.WorkerManager) *httpapi.Handler {

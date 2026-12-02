@@ -36,7 +36,11 @@ func run() error {
 	}
 	defer repo.Close()
 
-	workers := bootstrap.NewWorkerManager(cfg, repo)
+	workers, err := bootstrap.NewWorkerManager(cfg, repo)
+	if err != nil {
+		return fmt.Errorf("init worker manager: %w", err)
+	}
+	workers.RunWork()
 	handler := bootstrap.NewHandler(repo, workers)
 	srv := bootstrap.NewServer(cfg, handler)
 
@@ -66,7 +70,7 @@ func run() error {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		errs = append(errs, fmt.Errorf("shutdown http server: %w", err))
 	}
-	if err := workers.Shutdown(); err != nil {
+	if err := workers.Shutdown(shutdownCtx); err != nil {
 		errs = append(errs, fmt.Errorf("shutdown workers: %w", err))
 	}
 
