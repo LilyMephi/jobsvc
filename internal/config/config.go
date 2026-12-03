@@ -38,6 +38,7 @@ type Config struct {
 	ShutdownTimeout       time.Duration
 	LogLevel              string
 	WorkerConcurrency     int
+	WorkerQueueSize       int
 }
 
 func Load() (Config, error) {
@@ -84,6 +85,9 @@ func Load() (Config, error) {
 	if cfg.WorkerConcurrency, err = envInt("WORKER_CONCURRENCY", runtime.GOMAXPROCS(0)); err != nil {
 		return Config{}, err
 	}
+	if cfg.WorkerQueueSize, err = envInt("WORKER_QUEUE_SIZE", 0); err != nil {
+		return Config{}, err
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -119,6 +123,9 @@ func (c Config) Validate() error {
 	}
 	if c.WorkerConcurrency < 1 {
 		return errors.New("config: WORKER_CONCURRENCY must be at least 1")
+	}
+	if c.WorkerQueueSize < 0 {
+		return errors.New("config: WORKER_QUEUE_SIZE must be non-negative")
 	}
 
 	switch c.LogLevel {

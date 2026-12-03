@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/example/jarvis/internal/app"
 	"github.com/example/jarvis/internal/domain"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/example/jarvis/internal/worker"
 )
 
 type ErrorCode string
@@ -20,6 +18,8 @@ const (
 	CodeConflict        ErrorCode = "conflict"
 	CodeInternal        ErrorCode = "internal"
 	CodeUnavailable     ErrorCode = "unavailable"
+	CodeCanceled        ErrorCode = "canceled"
+	CodeRequestTooLarge ErrorCode = "request_too_large"
 )
 
 type APIError struct {
@@ -58,6 +58,10 @@ func unavailable(message string, cause error) *APIError {
 	return newAPIError(http.StatusServiceUnavailable, CodeUnavailable, message, cause)
 }
 
+func requestTooLarge(message string, cause error) *APIError {
+	return newAPIError(http.StatusRequestEntityTooLarge, CodeRequestTooLarge, message, cause)
+}
+
 func internal(cause error) *APIError {
 	return newAPIError(http.StatusInternalServerError, CodeInternal, "internal error", cause)
 }
@@ -81,36 +85,24 @@ func MapError(err error) *APIError {
 		return invalidArgument("priority must be between 0 and 10", err)
 	case errors.Is(err, domain.ErrInvalidTransition), errors.Is(err, app.ErrCancelFailed):
 		return conflict("invalid state transition", err)
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, domain.ErrNotFound):
 		return notFound("job not found", err)
-	case errors.Is(err, app.ErrWorkerUnavailable):
-		return unavailable("service is shutting down", err)
+	case errors.Is(err, domain.ErrConflict):
+		return conflict("job already exists", err)
+	case errors.Is(err, domain.ErrInvalidArgument):
+		return invalidArgument("invalid argument", err)
+	case errors.Is(err, domain.ErrUnavailable):
+		return unavailable("database is unavailable", err)
+	case errors.Is(err, app.ErrWorkerUnavailable),
+		errors.Is(err, worker.ErrQueueFull),
+		errors.Is(err, worker.ErrManagerClosed),
+		errors.Is(err, worker.ErrShutdown):
+		return unavailable("service is unavailable", err)
+	case errors.Is(err, context.Canceled):
+		return newAPIError(499, CodeCanceled, "request canceled", err)
 	case errors.Is(err, context.DeadlineExceeded):
 		return unavailable("request timed out", err)
 	}
 
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch {
-		case pgErr.Code == "23505":
-			return conflict("job already exists", err)
-		case strings.HasPrefix(pgErr.Code, "22"):
-			return invalidArgument("invalid argument", err)
-		case isUnavailableSQLState(pgErr.Code):
-			return unavailable("database is unavailable", err)
-		}
-	}
-
-	var connectErr *pgconn.ConnectError
-	if errors.As(err, &connectErr) {
-		return unavailable("database is unavailable", err)
-	}
-
 	return internal(err)
-}
-
-func isUnavailableSQLState(code string) bool {
-	return strings.HasPrefix(code, "08") ||
-		strings.HasPrefix(code, "53") ||
-		strings.HasPrefix(code, "57")
 }

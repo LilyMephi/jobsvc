@@ -104,6 +104,8 @@ func TestTransitionMatrix(t *testing.T) {
 		{domain.StatusRunning, domain.StatusFailed}:            true,
 		{domain.StatusRunning, domain.StatusCancelRequested}:   true,
 		{domain.StatusCancelRequested, domain.StatusCancelled}: true,
+		{domain.StatusCancelRequested, domain.StatusSucceeded}: true,
+		{domain.StatusCancelRequested, domain.StatusFailed}:    true,
 	}
 
 	statuses := []domain.JobStatus{
@@ -127,8 +129,13 @@ func TestTransitionMatrix(t *testing.T) {
 					t.Fatalf("TransitionTo(%q, %q) = %v, want %v", from, to, got, want)
 				}
 				if want {
-					if job.Status != to {
-						t.Fatalf("status = %q, want %q", job.Status, to)
+					wantStatus := to
+					if from == domain.StatusCancelRequested &&
+						(to == domain.StatusSucceeded || to == domain.StatusFailed) {
+						wantStatus = domain.StatusCancelled
+					}
+					if job.Status != wantStatus {
+						t.Fatalf("status = %q, want %q", job.Status, wantStatus)
 					}
 					return
 				}

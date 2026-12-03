@@ -9,13 +9,16 @@ import (
 	"sync"
 	"time"
 	"uuid"
+
+	"github.com/example/jarvis/internal/app"
 )
 
 var (
-	ErrShutdown      = errors.New("Tasker manager is shut down")
-	ErrStartAgain    = errors.New("Tasker: job is already running")
-	ErrManagerClosed = errors.New("Tasker manager is closed")
-	ErrQueueFull     = errors.New("max Taskers limit reached")
+	ErrShutdown      = errors.New("worker manager is shut down")
+	ErrStartAgain    = app.ErrTaskAlreadyQueued
+	ErrManagerClosed = errors.New("worker manager is closed")
+	ErrQueueFull     = errors.New("worker: queue is full")
+	ErrNoProgress    = errors.New("worker: job progress store is not configured")
 )
 
 type Task struct {
@@ -23,17 +26,11 @@ type Task struct {
 	payload  []byte
 	ctx      context.Context
 	progress JobProgress
-	result   chan Result
-}
-
-type Result struct {
-	err error
 }
 
 func (task *Task) Run() (err error) {
 	if err := task.ctx.Err(); err != nil {
 		_ = task.markFailed(task.ctx, "canceled")
-		task.sendResult(Result{err: err})
 		return err
 	}
 
@@ -45,27 +42,24 @@ func (task *Task) Run() (err error) {
 			panicMsg := fmt.Sprint(r)
 			err = fmt.Errorf("panic: %s", panicMsg)
 			_ = task.markFailed(ctx, panicMsg)
-			task.sendResult(Result{err: err})
 		}
 	}()
 
 	applied, err := task.progress.MarkRunning(task.ctx, task.id)
 	if err != nil {
 		_ = task.markFailed(ctx, err.Error())
-		task.sendResult(Result{err: err})
 		return err
 	}
 	if !applied {
-		task.sendResult(Result{})
 		return nil
 	}
 
-	fmt.Printf("[Воркер %d] взял задачу #%d (%s)\n", task.id, task.ID, task.payload)
+	slog.Info("worker: job started", "job_id", task.id)
 	select {
 	case <-time.After(500 * time.Millisecond):
 	case <-ctx.Done():
 	}
-	fmt.Printf("[Воркер %d] завершил работу\n", task.id)
+	slog.Info("worker: job finished", "job_id", task.id)
 
 	if err := ctx.Err(); err != nil {
 		reason := "canceled"
@@ -74,19 +68,12 @@ func (task *Task) Run() (err error) {
 		}
 
 		if markErr := task.markFailed(ctx, reason); markErr != nil {
-			task.sendResult(Result{err: markErr})
 			return markErr
 		}
-		task.sendResult(Result{err: err})
 		return err
 	}
 
-	if markErr := task.markSucceeded(ctx); markErr != nil {
-		task.sendResult(Result{err: markErr})
-		return markErr
-	}
-	task.sendResult(Result{})
-	return nil
+	return task.markSucceeded(ctx)
 }
 
 func (task *Task) markSucceeded(ctx context.Context) error {
@@ -111,24 +98,18 @@ func (task *Task) markFailed(ctx context.Context, reason string) error {
 	return err
 }
 
-func (task *Task) sendResult(res Result) {
-	if task.result == nil {
-		return
-	}
-	select {
-	case task.result <- res:
-	default:
-	}
-}
-
-func (wr *Task) ID() uuid.UUID {
-	return wr.id
-}
-
 func WithJobProgress(p JobProgress) Options {
 	return func(wm *WorkerManager) {
 		if p != nil {
 			wm.progress = p
+		}
+	}
+}
+
+func WithQueueSize(size int) Options {
+	return func(wm *WorkerManager) {
+		if size > 0 {
+			wm.queueSize = size
 		}
 	}
 }
@@ -139,32 +120,32 @@ type WorkerManager struct {
 	wg      sync.WaitGroup
 
 	closed bool
-	sem    chan Task
+	jobs   chan Task
 	mtx    sync.Mutex
 
 	cancels      map[uuid.UUID]context.CancelFunc
 	shutdownOnce sync.Once
+	startOnce    sync.Once
 	progress     JobProgress
 
-	maxWorker int
+	workers   int
+	queueSize int
 }
 
 type Options func(*WorkerManager)
 
-func NewWorkerManager(maxTaskers int, opts ...Options) *WorkerManager {
-	if maxTaskers <= 0 {
-		maxTaskers = runtime.GOMAXPROCS(0)
+func NewWorkerManager(numWorkers int, opts ...Options) *WorkerManager {
+	if numWorkers <= 0 {
+		numWorkers = runtime.GOMAXPROCS(0)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	wm := &WorkerManager{
 		baseCtx:   ctx,
 		cancel:    cancel,
-		wg:        sync.WaitGroup{},
-		sem:       make(chan Task, maxTaskers),
-		maxWorker: maxTaskers,
+		workers:   numWorkers,
+		queueSize: numWorkers * 2,
 		cancels:   make(map[uuid.UUID]context.CancelFunc),
-		closed:    false,
 	}
 
 	for _, opt := range opts {
@@ -173,84 +154,70 @@ func NewWorkerManager(maxTaskers int, opts ...Options) *WorkerManager {
 		}
 	}
 
-	if wm.progress == nil {
-		return nil
+	if wm.queueSize <= 0 {
+		wm.queueSize = 1
 	}
+	wm.jobs = make(chan Task, wm.queueSize)
 
 	return wm
 }
 
 func (wm *WorkerManager) RunWork() {
-	wm.mtx.Lock()
-	closed := wm.closed
-	wm.mtx.Unlock()
-	if closed {
-		return
-	}
+	wm.startOnce.Do(func() {
+		wm.mtx.Lock()
+		closed := wm.closed
+		wm.mtx.Unlock()
+		if closed {
+			return
+		}
 
-	for w := 1; w <= wm.maxWorker; w++ {
-		wm.wg.Add(1)
-		go wm.worker()
-	}
-
+		for i := 0; i < wm.workers; i++ {
+			wm.wg.Add(1)
+			go wm.worker()
+		}
+	})
 }
 
 func (wm *WorkerManager) AddTask(optctx context.Context, id uuid.UUID, payload []byte) error {
-
-	select {
-	case <-optctx.Done():
-		return optctx.Err()
-	default:
+	if err := optctx.Err(); err != nil {
+		return err
+	}
+	if wm.progress == nil {
+		return ErrNoProgress
 	}
 
 	ctx, cancel := context.WithCancel(wm.baseCtx)
-	wm.mtx.Lock()
-	if wm.closed {
-		cancel()
-		wm.mtx.Unlock()
-		return ErrManagerClosed
-	}
-
-	if _, ok := wm.cancels[id]; ok {
-		cancel()
-		wm.mtx.Unlock()
-		return ErrStartAgain
-	}
-
-	wm.cancels[id] = cancel
-	wm.mtx.Unlock()
-
 	task := Task{
 		id:       id,
 		payload:  payload,
 		ctx:      ctx,
 		progress: wm.progress,
-		result:   make(chan Result, 1),
+	}
+
+	wm.mtx.Lock()
+	defer wm.mtx.Unlock()
+
+	if wm.closed || wm.baseCtx.Err() != nil {
+		cancel()
+		return ErrManagerClosed
+	}
+	if err := optctx.Err(); err != nil {
+		cancel()
+		return err
+	}
+	if _, ok := wm.cancels[id]; ok {
+		cancel()
+		return ErrStartAgain
 	}
 
 	select {
-	case wm.sem <- task:
+	case wm.jobs <- task:
+		wm.cancels[id] = cancel
 		return nil
-	case <-wm.baseCtx.Done():
-		wm.mtx.Lock()
-		delete(wm.cancels, id)
-		cancel()
-		wm.mtx.Unlock()
-		return ErrShutdown
-	case <-optctx.Done():
-		wm.mtx.Lock()
-		delete(wm.cancels, id)
-		cancel()
-		wm.mtx.Unlock()
-		return optctx.Err()
 	default:
-		wm.mtx.Lock()
-		delete(wm.cancels, id)
 		cancel()
-		wm.mtx.Unlock()
 		return ErrQueueFull
 	}
-
 }
 
 func (wm *WorkerManager) worker() {
@@ -260,7 +227,7 @@ func (wm *WorkerManager) worker() {
 		select {
 		case <-wm.baseCtx.Done():
 			return
-		case job := <-wm.sem:
+		case job := <-wm.jobs:
 			select {
 			case <-wm.baseCtx.Done():
 				wm.forget(job.id)
@@ -302,29 +269,34 @@ func (wm *WorkerManager) Shutdown(ctx context.Context) error {
 		wm.mtx.Lock()
 		wm.closed = true
 		wm.mtx.Unlock()
+
 		wm.cancel()
 	})
 
-	for {
-		select {
-		case job := <-wm.sem:
-			wm.forget(job.id)
-		default:
-			goto wait
-		}
-	}
-
-wait:
 	done := make(chan struct{})
 	go func() {
 		wm.wg.Wait()
 		close(done)
 	}()
 
+	var err error
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		err = ctx.Err()
 	case <-done:
-		return nil
+	}
+
+	wm.drain()
+	return err
+}
+
+func (wm *WorkerManager) drain() {
+	for {
+		select {
+		case job := <-wm.jobs:
+			wm.forget(job.id)
+		default:
+			return
+		}
 	}
 }

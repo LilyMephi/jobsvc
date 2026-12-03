@@ -40,7 +40,7 @@ func NewJob(model string, payload []byte, priority int) (*Job, error) {
 	return &Job{
 		ID:       uuid.New(),
 		Model:    model,
-		Payload:  payload,
+		Payload:  append([]byte(nil), payload...),
 		Status:   StatusPending,
 		Priority: priority,
 		Version:  1,
@@ -50,6 +50,13 @@ func NewJob(model string, payload []byte, priority int) (*Job, error) {
 func (j *Job) TransitionTo(target JobStatus) bool {
 	if j == nil {
 		return false
+	}
+	// Cancellation has priority over completion: finishing a job that is
+	// already in cancel_requested resolves to cancelled, matching the SQL
+	// guard in the repository.
+	if j.Status == StatusCancelRequested && (target == StatusSucceeded || target == StatusFailed) {
+		j.Status = StatusCancelled
+		return true
 	}
 	if !canTransition(j.Status, target) {
 		return false

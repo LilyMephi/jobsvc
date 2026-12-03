@@ -64,6 +64,9 @@ func recoverMiddleware(next http.Handler) http.Handler {
 					"panic", rec,
 					"stack", string(debug.Stack()),
 				)
+				if recorder, ok := w.(*statusRecorder); ok && recorder.status != 0 {
+					return
+				}
 				writeError(w, internal(fmt.Errorf("panic: %v", rec)))
 			}
 		}()

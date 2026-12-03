@@ -8,8 +8,6 @@ import (
 	"github.com/example/jarvis/internal/app"
 	"github.com/example/jarvis/internal/domain"
 	"github.com/example/jarvis/internal/transport/httpapi"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestHTTPMapError(t *testing.T) {
@@ -24,15 +22,13 @@ func TestHTTPMapError(t *testing.T) {
 		{name: "invalid priority", err: domain.ErrInvalidPriority, wantStatus: 400, wantCode: httpapi.CodeInvalidArgument},
 		{name: "invalid transition", err: domain.ErrInvalidTransition, wantStatus: 409, wantCode: httpapi.CodeConflict},
 		{name: "cancel failed", err: app.ErrCancelFailed, wantStatus: 409, wantCode: httpapi.CodeConflict},
-		{name: "no rows", err: pgx.ErrNoRows, wantStatus: 404, wantCode: httpapi.CodeNotFound},
+		{name: "no rows", err: domain.ErrNotFound, wantStatus: 404, wantCode: httpapi.CodeNotFound},
+		{name: "conflict", err: domain.ErrConflict, wantStatus: 409, wantCode: httpapi.CodeConflict},
+		{name: "invalid argument", err: domain.ErrInvalidArgument, wantStatus: 400, wantCode: httpapi.CodeInvalidArgument},
+		{name: "unavailable", err: domain.ErrUnavailable, wantStatus: 503, wantCode: httpapi.CodeUnavailable},
 		{name: "context stopped", err: app.ErrWorkerUnavailable, wantStatus: 503, wantCode: httpapi.CodeUnavailable},
+		{name: "client canceled", err: context.Canceled, wantStatus: 499, wantCode: httpapi.CodeCanceled},
 		{name: "deadline exceeded", err: context.DeadlineExceeded, wantStatus: 503, wantCode: httpapi.CodeUnavailable},
-		{name: "unique violation", err: &pgconn.PgError{Code: "23505"}, wantStatus: 409, wantCode: httpapi.CodeConflict},
-		{name: "data exception", err: &pgconn.PgError{Code: "22P02"}, wantStatus: 400, wantCode: httpapi.CodeInvalidArgument},
-		{name: "connection exception", err: &pgconn.PgError{Code: "08006"}, wantStatus: 503, wantCode: httpapi.CodeUnavailable},
-		{name: "insufficient resources", err: &pgconn.PgError{Code: "53300"}, wantStatus: 503, wantCode: httpapi.CodeUnavailable},
-		{name: "operator intervention", err: &pgconn.PgError{Code: "57014"}, wantStatus: 503, wantCode: httpapi.CodeUnavailable},
-		{name: "connect error", err: &pgconn.ConnectError{}, wantStatus: 503, wantCode: httpapi.CodeUnavailable},
 		{name: "unknown", err: errors.New("boom"), wantStatus: 500, wantCode: httpapi.CodeInternal},
 	}
 

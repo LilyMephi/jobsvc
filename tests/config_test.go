@@ -23,6 +23,7 @@ func setCleanEnv(t *testing.T) {
 	t.Setenv("SHUTDOWN_TIMEOUT", "")
 	t.Setenv("LOG_LEVEL", "")
 	t.Setenv("WORKER_CONCURRENCY", "")
+	t.Setenv("WORKER_QUEUE_SIZE", "")
 }
 
 func TestConfigLoadCustom(t *testing.T) {
@@ -37,6 +38,7 @@ func TestConfigLoadCustom(t *testing.T) {
 	t.Setenv("SHUTDOWN_TIMEOUT", "3s")
 	t.Setenv("LOG_LEVEL", "debug")
 	t.Setenv("WORKER_CONCURRENCY", "2")
+	t.Setenv("WORKER_QUEUE_SIZE", "16")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -75,6 +77,9 @@ func TestConfigLoadCustom(t *testing.T) {
 	}
 	if cfg.WorkerConcurrency != 2 {
 		t.Fatalf("WorkerConcurrency = %d", cfg.WorkerConcurrency)
+	}
+	if cfg.WorkerQueueSize != 16 {
+		t.Fatalf("WorkerQueueSize = %d, want 16", cfg.WorkerQueueSize)
 	}
 }
 
@@ -115,6 +120,9 @@ func TestConfigDefaults(t *testing.T) {
 	}
 	if cfg.WorkerConcurrency < 1 {
 		t.Fatalf("WorkerConcurrency = %d, want >= 1", cfg.WorkerConcurrency)
+	}
+	if cfg.WorkerQueueSize != 0 {
+		t.Fatalf("WorkerQueueSize = %d, want 0 (auto)", cfg.WorkerQueueSize)
 	}
 }
 
@@ -158,6 +166,7 @@ func TestConfigErrors(t *testing.T) {
 		{name: "invalid shutdown timeout", key: "SHUTDOWN_TIMEOUT", value: "nope"},
 		{name: "zero shutdown timeout", key: "SHUTDOWN_TIMEOUT", value: "0s"},
 		{name: "invalid worker concurrency", key: "WORKER_CONCURRENCY", value: "0"},
+		{name: "negative worker queue size", key: "WORKER_QUEUE_SIZE", value: "-1"},
 		{name: "invalid log level", key: "LOG_LEVEL", value: "loud"},
 	}
 

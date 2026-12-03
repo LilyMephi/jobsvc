@@ -4,10 +4,10 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"sort"
 	"strings"
-
-	"github.com/jackc/pgx/v5/pgxpool"
+	"time"
 )
 
 //go:embed migrations/*.sql
@@ -29,14 +29,21 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	defer conn.Release()
 
+	// 1. Берём именно СЕССИОННУЮ блокировку (pg_advisory_lock, без xact)
 	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrationLockID); err != nil {
 		return fmt.Errorf("migrate: acquire advisory lock: %w", err)
 	}
+
 	defer func() {
-		if _, err := conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrationLockID); err != nil {
-			// Unlock failures must not affect the migration result: the
-			// connection returns to the pool and the lock is released anyway.
-			_ = err
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		var unlocked bool
+		err := conn.QueryRow(unlockCtx, "SELECT pg_advisory_unlock($1)", migrationLockID).Scan(&unlocked)
+		if err != nil || !unlocked {
+			// 2. Если разблокировать не удалось, закрываем физический коннект,
+			// чтобы pgxpool выбросил его, а не вернул в пул с висящим локом.
+			_ = conn.Conn().Close(context.Background())
 		}
 	}()
 

@@ -19,6 +19,9 @@ func integrationRepo(t *testing.T) (*postgres.Repository, *pgxpool.Pool) {
 
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
+		if os.Getenv("REQUIRE_INTEGRATION") == "1" {
+			t.Fatal("TEST_DATABASE_URL is required")
+		}
 		t.Skip("TEST_DATABASE_URL is not set")
 	}
 

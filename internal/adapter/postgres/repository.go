@@ -8,6 +8,7 @@ import (
 	"uuid"
 
 	"github.com/example/jarvis/internal/domain"
+	"github.com/example/jarvis/internal/metrics"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -16,13 +17,20 @@ type Repository struct {
 	db *pgxpool.Pool
 }
 
+const (
+	startupTimeout        = 10 * time.Second
+	defaultConnectTimeout = 5 * time.Second
+)
+
 func NewRepository(databaseURL string, maxConns int32) (*Repository, error) {
 	cfg, err := createConfig(databaseURL, maxConns)
 	if err != nil {
 		return nil, fmt.Errorf("create config: %w", err)
 	}
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), startupTimeout)
+	defer cancel()
+
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect to database: %w", err)
@@ -51,6 +59,11 @@ func createConfig(databaseURL string, maxConns int32) (*pgxpool.Config, error) {
 		return nil, err
 	}
 
+	cfg.MaxConnLifetimeJitter = cfg.MaxConnLifetime / 10
+	if cfg.ConnConfig.ConnectTimeout <= 0 {
+		cfg.ConnConfig.ConnectTimeout = defaultConnectTimeout
+	}
+
 	cfg.MaxConns = maxConns
 	cfg.MinConns = min(2, maxConns)
 	cfg.MaxConnLifetime = time.Hour
@@ -62,7 +75,8 @@ func createConfig(databaseURL string, maxConns int32) (*pgxpool.Config, error) {
 
 func (p *Repository) Ping(ctx context.Context) error {
 	if err := p.db.Ping(ctx); err != nil {
-		return fmt.Errorf("ping database: %w", err)
+		metrics.IncDBError("ping")
+		return fmt.Errorf("%w: ping database: %w", domain.ErrUnavailable, err)
 	}
 	return nil
 }
@@ -75,23 +89,49 @@ func (p *Repository) Close() {
 
 // Create inserts a job in a single round-trip and returns DB-generated values.
 func (p *Repository) Create(ctx context.Context, job *domain.Job) error {
+	_, _, err := p.CreateWithIdempotency(ctx, job, "")
+	return err
+}
+
+// CreateWithIdempotency inserts a job and, when key is non-empty, makes the
+// insert idempotent: a concurrent or repeated request with the same key gets
+// the already stored job and created=false instead of a duplicate row.
+func (p *Repository) CreateWithIdempotency(
+	ctx context.Context,
+	job *domain.Job,
+	key string,
+) (*domain.Job, bool, error) {
 	const query = `
-		INSERT INTO jobs (id, model, payload, status, priority, version)
-		VALUES ($1, $2, $3, $4::job_status, $5, 1)
+		INSERT INTO jobs (id, model, payload, status, priority, version, idempotency_key)
+		VALUES ($1, $2, $3, $4::job_status, $5, 1, NULLIF($6, ''))
+		ON CONFLICT (idempotency_key) DO NOTHING
 		RETURNING created_at, updated_at, version`
 
 	err := p.db.QueryRow(ctx, query,
-		job.ID, job.Model, job.Payload, string(job.Status), job.Priority,
+		job.ID, job.Model, job.Payload, string(job.Status), job.Priority, key,
 	).Scan(&job.CreatedAt, &job.UpdatedAt, &job.Version)
-	if err != nil {
-		return fmt.Errorf("create job %s: %w", job.ID, err)
+	if err == nil {
+		return job, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		metrics.IncDBError("create")
+		return nil, false, fmt.Errorf("create job %s: %w", job.ID, mapDBError(err))
 	}
 
-	return nil
+	existing, getErr := GetJobByIdempotencyKey(ctx, p.db, key)
+	if getErr != nil {
+		metrics.IncDBError("get")
+		return nil, false, fmt.Errorf("get job by idempotency key: %w", getErr)
+	}
+	return existing, false, nil
 }
 
 func (p *Repository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Job, error) {
-	return GetJobByID(ctx, p.db, id)
+	job, err := GetJobByID(ctx, p.db, id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		metrics.IncDBError("get")
+	}
+	return job, err
 }
 
 // Cancel atomically moves a cancellable job to the next cancellation state.
@@ -121,9 +161,11 @@ func (p *Repository) Cancel(ctx context.Context, id uuid.UUID) (domain.JobStatus
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("cancel job %s: %w", id, err)
+		metrics.IncDBError("cancel")
+		return "", false, fmt.Errorf("cancel job %s: %w", id, mapDBError(err))
 	}
 
+	metrics.IncJobTransition(status)
 	return domain.JobStatus(status), true, nil
 }
 
@@ -178,10 +220,16 @@ func (p *Repository) Transition(ctx context.Context, id uuid.UUID, to domain.Job
 		      OR (j.status = 'cancel_requested' AND $2::job_status IN ('cancelled', 'succeeded', 'failed'))
 		  )`
 
-	tag, err := p.db.Exec(ctx, query, id, string(to), errMsg)
+	var status string
+	err := p.db.QueryRow(ctx, query+"\n\t\tRETURNING status", id, string(to), errMsg).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
-		return false, fmt.Errorf("transition job %s: %w", id, err)
+		metrics.IncDBError("transition")
+		return false, fmt.Errorf("transition job %s: %w", id, mapDBError(err))
 	}
 
-	return tag.RowsAffected() == 1, nil
+	metrics.IncJobTransition(status)
+	return true, nil
 }

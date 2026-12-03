@@ -3,6 +3,8 @@ package tests
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -10,216 +12,374 @@ import (
 	"github.com/example/jarvis/internal/worker"
 )
 
-func waitJobCleaned(t *testing.T, wm *worker.WorkerManager, id uuid.UUID) {
+func newRunningManager(t *testing.T, workers int, progress *fakeJobProgress) *worker.WorkerManager {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		err := wm.Start(context.Background(), id, nil)
+
+	wm := worker.NewWorkerManager(workers, worker.WithJobProgress(progress))
+	if wm == nil {
+		t.Fatal("NewWorkerManager returned nil")
+	}
+	wm.RunWork()
+	t.Cleanup(func() { shutdownManager(t, wm) })
+	return wm
+}
+
+func shutdownManager(t *testing.T, wm *worker.WorkerManager) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := wm.Shutdown(ctx); err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+}
+
+func addTaskUntilAccepted(wm *worker.WorkerManager, id uuid.UUID) error {
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		err := wm.AddTask(context.Background(), id, []byte(`{"i":1}`))
 		if err == nil {
-			_ = wm.Cancel(context.Background(), id)
-			return
+			return nil
 		}
-		if !errors.Is(err, worker.ErrStartAgain) {
-			t.Fatalf("unexpected error while waiting for cleanup: %v", err)
+		if !errors.Is(err, worker.ErrQueueFull) {
+			return err
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("job was not cleaned up")
-}
-
-func TestWorkerManagerStartCompletes(t *testing.T) {
-	wm := worker.NewWorkerManager(2, worker.WithWorkDelay(10*time.Millisecond))
-	id := uuid.New()
-
-	if err := wm.Start(context.Background(), id, []byte(`{"x":1}`)); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-
-	waitJobCleaned(t, wm, id)
-
-	if err := wm.Shutdown(); err != nil {
-		t.Fatalf("shutdown: %v", err)
+		if time.Now().After(deadline) {
+			return fmt.Errorf("queue stayed full")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
-func TestWorkerManagerStartDuplicate(t *testing.T) {
-	wm := worker.NewWorkerManager(2, worker.WithWorkDelay(50*time.Millisecond))
-	ctx := context.Background()
-	id := uuid.New()
-
-	if err := wm.Start(ctx, id, nil); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	if err := wm.Start(ctx, id, nil); !errors.Is(err, worker.ErrStartAgain) {
-		t.Fatalf("second start error = %v, want ErrStartAgain", err)
-	}
-
-	if err := wm.Cancel(ctx, id); err != nil {
-		t.Fatalf("cancel: %v", err)
-	}
-	if err := wm.Shutdown(); err != nil {
-		t.Fatalf("shutdown: %v", err)
+func addTask(t *testing.T, wm *worker.WorkerManager, id uuid.UUID) {
+	t.Helper()
+	if err := addTaskUntilAccepted(wm, id); err != nil {
+		t.Fatalf("add task: %v", err)
 	}
 }
 
-func TestWorkerManagerStartAfterShutdown(t *testing.T) {
+func countCalls(p *fakeJobProgress, kind string) int {
+	n := 0
+	for _, call := range p.snapshot().calls {
+		if call.kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+func hasCall(p *fakeJobProgress, kind, reason string) bool {
+	for _, call := range p.snapshot().calls {
+		if call.kind == kind && (reason == "" || call.reason == reason) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestNewWorkerManagerWithoutProgress(t *testing.T) {
 	wm := worker.NewWorkerManager(1)
-	if err := wm.Shutdown(); err != nil {
-		t.Fatalf("shutdown: %v", err)
+	if wm == nil {
+		t.Fatal("NewWorkerManager must not return nil")
 	}
+	if err := wm.AddTask(context.Background(), uuid.New(), []byte(`{}`)); !errors.Is(err, worker.ErrNoProgress) {
+		t.Fatalf("AddTask without progress = %v, want ErrNoProgress", err)
+	}
+	shutdownManager(t, wm)
+}
 
-	if err := wm.Start(context.Background(), uuid.New(), nil); !errors.Is(err, worker.ErrShutdown) {
-		t.Fatalf("start after shutdown error = %v, want ErrShutdown", err)
+func TestWorkerManagerSuccessLifecycle(t *testing.T) {
+	progress := newFakeJobProgress()
+	wm := newRunningManager(t, 2, progress)
+
+	addTask(t, wm, uuid.New())
+
+	waitFor(t, 3*time.Second, func() bool {
+		return progress.snapshot().succeeded == 1
+	})
+
+	snap := progress.snapshot()
+	if snap.failed != 0 {
+		t.Fatalf("failed = %d, want 0", snap.failed)
 	}
-	if err := wm.Shutdown(); err != nil {
-		t.Fatalf("second shutdown: %v", err)
+	if snap.maxRunning > 2 {
+		t.Fatalf("maxRunning = %d, want <= 2", snap.maxRunning)
+	}
+	if !hasCall(progress, "running", "") || !hasCall(progress, "succeeded", "") {
+		t.Fatalf("unexpected lifecycle calls: %+v", snap.calls)
 	}
 }
 
-func TestWorkerManagerCancelUnknownAndIdempotent(t *testing.T) {
-	wm := worker.NewWorkerManager(1, worker.WithWorkDelay(100*time.Millisecond))
-	ctx := context.Background()
+func TestWorkerManagerRunningNotAppliedDoesNotFinalize(t *testing.T) {
+	progress := newFakeJobProgress()
+	progress.runningApplied = false
+	wm := newRunningManager(t, 1, progress)
 
-	if err := wm.Cancel(ctx, uuid.New()); err != nil {
-		t.Fatalf("cancel unknown: %v", err)
+	addTask(t, wm, uuid.New())
+
+	waitFor(t, time.Second, func() bool {
+		return countCalls(progress, "running") == 1
+	})
+	time.Sleep(50 * time.Millisecond)
+
+	snap := progress.snapshot()
+	if snap.succeeded != 0 || snap.failed != 0 {
+		t.Fatalf("unexpected finalization: succeeded=%d failed=%d", snap.succeeded, snap.failed)
+	}
+}
+
+func TestWorkerManagerAddTaskAfterShutdown(t *testing.T) {
+	progress := newFakeJobProgress()
+	wm := worker.NewWorkerManager(1, worker.WithJobProgress(progress))
+	if wm == nil {
+		t.Fatal("NewWorkerManager returned nil")
+	}
+
+	shutdownManager(t, wm)
+
+	err := wm.AddTask(context.Background(), uuid.New(), []byte(`{}`))
+	if !errors.Is(err, worker.ErrManagerClosed) {
+		t.Fatalf("AddTask after shutdown = %v, want ErrManagerClosed", err)
+	}
+	shutdownManager(t, wm)
+}
+
+func TestWorkerManagerAddTaskContextCanceled(t *testing.T) {
+	progress := newFakeJobProgress()
+	wm := worker.NewWorkerManager(1, worker.WithJobProgress(progress))
+	if wm == nil {
+		t.Fatal("NewWorkerManager returned nil")
+	}
+	t.Cleanup(func() { shutdownManager(t, wm) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	id := uuid.New()
+	if err := wm.AddTask(ctx, id, []byte(`{}`)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("AddTask error = %v, want context.Canceled", err)
+	}
+	if found, _ := wm.Cancel(id); found {
+		t.Fatal("canceled enqueue must not leave a task in the registry")
+	}
+}
+
+func TestWorkerManagerDuplicateTask(t *testing.T) {
+	progress := newFakeJobProgress()
+	wm := worker.NewWorkerManager(1, worker.WithJobProgress(progress))
+	if wm == nil {
+		t.Fatal("NewWorkerManager returned nil")
+	}
+	t.Cleanup(func() { shutdownManager(t, wm) })
+
+	id := uuid.New()
+	if err := wm.AddTask(context.Background(), id, []byte(`{}`)); err != nil {
+		t.Fatalf("first AddTask: %v", err)
+	}
+	if err := wm.AddTask(context.Background(), id, []byte(`{}`)); !errors.Is(err, worker.ErrStartAgain) {
+		t.Fatalf("second AddTask = %v, want ErrStartAgain", err)
+	}
+}
+
+func TestWorkerManagerQueueFullRollsBack(t *testing.T) {
+	progress := newFakeJobProgress()
+	wm := worker.NewWorkerManager(1, worker.WithJobProgress(progress), worker.WithQueueSize(1))
+	if wm == nil {
+		t.Fatal("NewWorkerManager returned nil")
+	}
+	t.Cleanup(func() { shutdownManager(t, wm) })
+
+	id1, id2 := uuid.New(), uuid.New()
+	if err := wm.AddTask(context.Background(), id1, []byte(`{}`)); err != nil {
+		t.Fatalf("first AddTask: %v", err)
+	}
+	if err := wm.AddTask(context.Background(), id2, []byte(`{}`)); !errors.Is(err, worker.ErrQueueFull) {
+		t.Fatalf("second AddTask = %v, want ErrQueueFull", err)
+	}
+	if found, _ := wm.Cancel(id2); found {
+		t.Fatal("rejected task must not remain in the registry")
+	}
+	if found, _ := wm.Cancel(id1); !found {
+		t.Fatal("accepted queued task must be cancelable")
+	}
+}
+
+func TestWorkerManagerCancelRunningAndUnknown(t *testing.T) {
+	progress := newFakeJobProgress()
+	wm := newRunningManager(t, 1, progress)
+
+	if found, err := wm.Cancel(uuid.New()); found || err != nil {
+		t.Fatalf("Cancel unknown = (%v, %v), want (false, nil)", found, err)
 	}
 
 	id := uuid.New()
-	if err := wm.Start(ctx, id, nil); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	if err := wm.Cancel(ctx, id); err != nil {
-		t.Fatalf("first cancel: %v", err)
-	}
-	if err := wm.Cancel(ctx, id); err != nil {
-		t.Fatalf("second cancel: %v", err)
+	addTask(t, wm, id)
+	waitFor(t, 2*time.Second, func() bool {
+		return countCalls(progress, "running") == 1
+	})
+
+	if found, err := wm.Cancel(id); !found || err != nil {
+		t.Fatalf("Cancel running = (%v, %v), want (true, nil)", found, err)
 	}
 
-	if err := wm.Shutdown(); err != nil {
+	waitFor(t, 2*time.Second, func() bool {
+		return hasCall(progress, "failed", "canceled")
+	})
+
+	snap := progress.snapshot()
+	if snap.succeeded != 0 {
+		t.Fatalf("canceled task must not succeed, succeeded=%d", snap.succeeded)
+	}
+
+	waitFor(t, 2*time.Second, func() bool {
+		found, _ := wm.Cancel(id)
+		return !found
+	})
+}
+
+func TestWorkerManagerShutdownCancelsRunning(t *testing.T) {
+	progress := newFakeJobProgress()
+	wm := newRunningManager(t, 2, progress)
+
+	for i := 0; i < 2; i++ {
+		addTask(t, wm, uuid.New())
+	}
+	waitFor(t, 2*time.Second, func() bool {
+		return countCalls(progress, "running") == 2
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	start := time.Now()
+	if err := wm.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("shutdown took %v, want < 1s", elapsed)
+	}
+
+	waitFor(t, 2*time.Second, func() bool {
+		snap := progress.snapshot()
+		return snap.succeeded+snap.failed == 2
+	})
+}
+
+func TestWorkerManagerShutdownTimeout(t *testing.T) {
+	progress := newFakeJobProgress()
+	gate := make(chan struct{})
+	progress.runningGate = gate
+	progress.runningEntered = make(chan struct{}, 1)
+
+	wm := newRunningManager(t, 1, progress)
+	addTask(t, wm, uuid.New())
+
+	select {
+	case <-progress.runningEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("MarkRunning was not entered")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := wm.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("shutdown error = %v, want DeadlineExceeded", err)
+	}
+
+	close(gate)
+	waitFor(t, 2*time.Second, func() bool {
+		return progress.snapshot().failed == 1
+	})
+	shutdownManager(t, wm)
 }
 
 func TestWorkerManagerConcurrencyLimit(t *testing.T) {
-	wm := worker.NewWorkerManager(1, worker.WithWorkDelay(200*time.Millisecond))
-	ctx := context.Background()
-	id1 := uuid.New()
-	id2 := uuid.New()
+	const (
+		workers = 3
+		tasks   = 9
+	)
 
-	if err := wm.Start(ctx, id1, nil); err != nil {
-		t.Fatalf("first start: %v", err)
+	progress := newFakeJobProgress()
+	wm := newRunningManager(t, workers, progress)
+
+	for i := 0; i < tasks; i++ {
+		addTask(t, wm, uuid.New())
 	}
+	waitFor(t, 5*time.Second, func() bool {
+		return progress.snapshot().succeeded == tasks
+	})
 
-	second := make(chan error, 1)
-	go func() { second <- wm.Start(ctx, id2, nil) }()
-
-	select {
-	case err := <-second:
-		t.Fatalf("second start did not wait for a free slot: %v", err)
-	case <-time.After(30 * time.Millisecond):
+	snap := progress.snapshot()
+	if snap.maxRunning > workers {
+		t.Fatalf("maxRunning = %d, want <= %d", snap.maxRunning, workers)
 	}
-
-	if err := wm.Cancel(ctx, id1); err != nil {
-		t.Fatalf("cancel first: %v", err)
-	}
-
-	select {
-	case err := <-second:
-		if err != nil {
-			t.Fatalf("second start: %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("second start still blocked after slot release")
-	}
-
-	if err := wm.Shutdown(); err != nil {
-		t.Fatalf("shutdown: %v", err)
+	if snap.failed != 0 {
+		t.Fatalf("failed = %d, want 0", snap.failed)
 	}
 }
 
-func TestWorkerManagerCancelWhileWaitingForSlot(t *testing.T) {
-	wm := worker.NewWorkerManager(1, worker.WithWorkDelay(500*time.Millisecond))
-	ctx := context.Background()
-	id1 := uuid.New()
-	id2 := uuid.New()
+func TestWorkerManagerLoad(t *testing.T) {
+	const (
+		workers = 8
+		tasks   = 32
+	)
 
-	if err := wm.Start(ctx, id1, nil); err != nil {
-		t.Fatalf("first start: %v", err)
-	}
+	progress := newFakeJobProgress()
+	wm := newRunningManager(t, workers, progress)
 
-	errCh := make(chan error, 1)
-	go func() { errCh <- wm.Start(ctx, id2, nil) }()
+	var wg sync.WaitGroup
+	errCh := make(chan error, tasks)
 
-	done := false
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		_ = wm.Cancel(ctx, id2)
-		select {
-		case err := <-errCh:
-			if err == nil {
-				t.Fatal("start must fail when cancelled while waiting for a slot")
+	for i := 0; i < tasks; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := addTaskUntilAccepted(wm, uuid.New()); err != nil {
+				errCh <- err
 			}
-			done = true
-		case <-time.After(10 * time.Millisecond):
-		}
-		if done {
-			break
-		}
-	}
-	if !done {
-		t.Fatal("start still blocked after cancel")
+		}()
 	}
 
-	if err := wm.Shutdown(); err != nil {
-		t.Fatalf("shutdown: %v", err)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("add task under load: %v", err)
+	}
+
+	waitFor(t, 8*time.Second, func() bool {
+		return progress.snapshot().succeeded == tasks
+	})
+
+	snap := progress.snapshot()
+	if snap.maxRunning > workers {
+		t.Fatalf("maxRunning = %d, want <= %d", snap.maxRunning, workers)
+	}
+	if snap.failed != 0 {
+		t.Fatalf("failed = %d, want 0", snap.failed)
 	}
 }
 
-func TestWorkerManagerShutdownCancelsAndWaits(t *testing.T) {
-	wm := worker.NewWorkerManager(2, worker.WithWorkDelay(500*time.Millisecond))
-	ctx := context.Background()
+func TestWorkerManagerShutdownUnderLoad(t *testing.T) {
+	const tasks = 20
 
-	for i := 0; i < 2; i++ {
-		if err := wm.Start(ctx, uuid.New(), nil); err != nil {
-			t.Fatalf("start %d: %v", i, err)
-		}
+	progress := newFakeJobProgress()
+	wm := newRunningManager(t, 4, progress)
+
+	for i := 0; i < tasks; i++ {
+		addTask(t, wm, uuid.New())
 	}
 
-	start := time.Now()
-	if err := wm.Shutdown(); err != nil {
+	waitFor(t, 2*time.Second, func() bool {
+		return progress.snapshot().running > 0
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := wm.Shutdown(ctx); err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
-		t.Fatalf("shutdown waited for natural completion: %v", elapsed)
-	}
 
-	if err := wm.Start(ctx, uuid.New(), nil); !errors.Is(err, worker.ErrShutdown) {
-		t.Fatalf("start after shutdown error = %v, want ErrShutdown", err)
-	}
-	if err := wm.Shutdown(); err != nil {
-		t.Fatalf("second shutdown: %v", err)
-	}
-}
-
-func TestWorkerManagerDefaultConcurrency(t *testing.T) {
-	wm := worker.NewWorkerManager(0)
-	if err := wm.Shutdown(); err != nil {
-		t.Fatalf("shutdown: %v", err)
-	}
-}
-
-func TestWorkerManagerDefaultWorkDelay(t *testing.T) {
-	wm := worker.NewWorkerManager(1, worker.WithWorkDelay(0))
-	ctx := context.Background()
-	id := uuid.New()
-
-	if err := wm.Start(ctx, id, nil); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	if err := wm.Cancel(ctx, id); err != nil {
-		t.Fatalf("cancel: %v", err)
-	}
-	if err := wm.Shutdown(); err != nil {
-		t.Fatalf("shutdown: %v", err)
+	if err := wm.AddTask(context.Background(), uuid.New(), []byte(`{}`)); !errors.Is(err, worker.ErrManagerClosed) {
+		t.Fatalf("AddTask after shutdown = %v, want ErrManagerClosed", err)
 	}
 }

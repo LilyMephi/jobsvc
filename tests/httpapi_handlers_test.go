@@ -11,8 +11,8 @@ import (
 
 	"github.com/example/jarvis/internal/app"
 	"github.com/example/jarvis/internal/domain"
+	appmetrics "github.com/example/jarvis/internal/metrics"
 	"github.com/example/jarvis/internal/transport/httpapi"
-	"github.com/jackc/pgx/v5"
 )
 
 func newHTTPTestHandler(repo *mockRepo, workers *mockWorkers) http.Handler {
@@ -107,17 +107,17 @@ func TestHTTPCreateJob(t *testing.T) {
 		}
 	})
 
-	t.Run("worker start error is internal", func(t *testing.T) {
+	t.Run("worker start error is unavailable", func(t *testing.T) {
 		workers := &mockWorkers{startErr: errors.New("boom")}
 		body := `{"model":"m","payload":{},"priority":5}`
 		rr := httptest.NewRecorder()
 		newHTTPTestHandler(&mockRepo{}, workers).ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/jobs", strings.NewReader(body)))
 
-		if rr.Code != http.StatusInternalServerError {
-			t.Fatalf("status = %d, want 500", rr.Code)
+		if rr.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", rr.Code)
 		}
-		if got := decodeHTTPError(t, rr.Body.Bytes()).Error.Code; got != string(httpapi.CodeInternal) {
-			t.Fatalf("code = %q, want %q", got, httpapi.CodeInternal)
+		if got := decodeHTTPError(t, rr.Body.Bytes()).Error.Code; got != string(httpapi.CodeUnavailable) {
+			t.Fatalf("code = %q, want %q", got, httpapi.CodeUnavailable)
 		}
 	})
 }
@@ -152,7 +152,7 @@ func TestHTTPGetJob(t *testing.T) {
 	})
 
 	t.Run("not found", func(t *testing.T) {
-		repo := &mockRepo{getErr: pgx.ErrNoRows}
+		repo := &mockRepo{getErr: domain.ErrNotFound}
 		rr := httptest.NewRecorder()
 		newHTTPTestHandler(repo, &mockWorkers{}).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/jobs/"+id.String(), nil))
 
@@ -259,12 +259,14 @@ func TestHTTPCreateJobBodyLimit(t *testing.T) {
 	newHTTPTestHandler(&mockRepo{}, &mockWorkers{}).
 		ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/jobs", strings.NewReader(body)))
 
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400", rr.Code)
+	if rr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", rr.Code)
 	}
 }
 
 func TestHTTPMetrics(t *testing.T) {
+	appmetrics.IncJobTransition("running")
+
 	rr := httptest.NewRecorder()
 	newHTTPTestHandler(&mockRepo{}, &mockWorkers{}).
 		ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -278,6 +280,9 @@ func TestHTTPMetrics(t *testing.T) {
 	}
 	if !strings.Contains(body, "http_requests_total") {
 		t.Fatalf("metrics body does not contain http_requests_total:\n%s", body)
+	}
+	if !strings.Contains(body, `job_transitions_total{to="running"}`) {
+		t.Fatalf("metrics body does not contain job_transitions_total{to=\"running\"}:\n%s", body)
 	}
 }
 

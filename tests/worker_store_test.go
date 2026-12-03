@@ -6,89 +6,132 @@ import (
 	"testing"
 	"time"
 	"uuid"
-
-	"github.com/example/jarvis/internal/domain"
-	"github.com/example/jarvis/internal/worker"
 )
 
-type fakeJobStore struct {
-	mu             sync.Mutex
-	transitions    []domain.JobStatus
-	runningApplied bool
-	finishSignal   chan struct{}
+type progressCall struct {
+	kind   string
+	id     uuid.UUID
+	reason string
 }
 
-func (s *fakeJobStore) Transition(_ context.Context, _ uuid.UUID, to domain.JobStatus, _ *string) (bool, error) {
-	s.mu.Lock()
-	s.transitions = append(s.transitions, to)
-	applied := true
-	if to == domain.StatusRunning {
-		applied = s.runningApplied
-	}
-	s.mu.Unlock()
+type progressSnapshot struct {
+	running    int
+	maxRunning int
+	succeeded  int
+	failed     int
+	calls      []progressCall
+}
 
-	if applied && to != domain.StatusRunning && s.finishSignal != nil {
+type fakeJobProgress struct {
+	mu sync.Mutex
+
+	calls      []progressCall
+	started    map[uuid.UUID]bool
+	running    int
+	maxRunning int
+	succeeded  int
+	failed     int
+
+	runningApplied bool
+	markRunningErr error
+	markSucceedErr error
+	markFailedErr  error
+
+	// runningGate blocks MarkRunning until the channel is closed.
+	runningGate <-chan struct{}
+	// runningEntered is signalled when MarkRunning is entered.
+	runningEntered chan struct{}
+}
+
+func newFakeJobProgress() *fakeJobProgress {
+	return &fakeJobProgress{
+		started:        make(map[uuid.UUID]bool),
+		runningApplied: true,
+	}
+}
+
+func (p *fakeJobProgress) MarkRunning(_ context.Context, id uuid.UUID) (bool, error) {
+	if p.runningEntered != nil {
 		select {
-		case s.finishSignal <- struct{}{}:
+		case p.runningEntered <- struct{}{}:
 		default:
 		}
 	}
+	if p.runningGate != nil {
+		<-p.runningGate
+	}
 
-	return applied, nil
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.calls = append(p.calls, progressCall{kind: "running", id: id})
+	if p.markRunningErr != nil {
+		return false, p.markRunningErr
+	}
+	if !p.runningApplied {
+		return false, nil
+	}
+
+	p.started[id] = true
+	p.running++
+	if p.running > p.maxRunning {
+		p.maxRunning = p.running
+	}
+	return true, nil
 }
 
-func (s *fakeJobStore) recorded() []domain.JobStatus {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]domain.JobStatus(nil), s.transitions...)
+func (p *fakeJobProgress) MarkSucceeded(_ context.Context, id uuid.UUID) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.calls = append(p.calls, progressCall{kind: "succeeded", id: id})
+	p.finishLocked(id)
+	p.succeeded++
+	return true, p.markSucceedErr
 }
 
-func TestWorkerManagerStoreLifecycle(t *testing.T) {
-	store := &fakeJobStore{
-		runningApplied: true,
-		finishSignal:   make(chan struct{}, 1),
-	}
-	wm := worker.NewWorkerManager(1, worker.WithWorkDelay(time.Millisecond), worker.WithJobStore(store))
+func (p *fakeJobProgress) MarkFailed(_ context.Context, id uuid.UUID, reason string) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 
-	if err := wm.Start(context.Background(), uuid.New(), nil); err != nil {
-		t.Fatalf("start: %v", err)
-	}
+	p.calls = append(p.calls, progressCall{kind: "failed", id: id, reason: reason})
+	p.finishLocked(id)
+	p.failed++
+	return true, p.markFailedErr
+}
 
-	select {
-	case <-store.finishSignal:
-	case <-time.After(time.Second):
-		t.Fatal("worker did not finish in time")
+func (p *fakeJobProgress) finishLocked(id uuid.UUID) {
+	if !p.started[id] {
+		return
 	}
-
-	transitions := store.recorded()
-	if len(transitions) != 2 {
-		t.Fatalf("transitions = %v, want [running succeeded]", transitions)
-	}
-	if transitions[0] != domain.StatusRunning {
-		t.Fatalf("first transition = %q, want running", transitions[0])
-	}
-	if transitions[1] != domain.StatusSucceeded {
-		t.Fatalf("second transition = %q, want succeeded", transitions[1])
-	}
-
-	if err := wm.Shutdown(); err != nil {
-		t.Fatalf("shutdown: %v", err)
+	delete(p.started, id)
+	if p.running > 0 {
+		p.running--
 	}
 }
 
-func TestWorkerManagerSkipsJobCancelledBeforeStart(t *testing.T) {
-	store := &fakeJobStore{runningApplied: false}
-	wm := worker.NewWorkerManager(1, worker.WithJobStore(store), worker.WithWorkDelay(time.Second))
+func (p *fakeJobProgress) snapshot() progressSnapshot {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 
-	if err := wm.Start(context.Background(), uuid.New(), nil); err != nil {
-		t.Fatalf("start: %v", err)
+	return progressSnapshot{
+		running:    p.running,
+		maxRunning: p.maxRunning,
+		succeeded:  p.succeeded,
+		failed:     p.failed,
+		calls:      append([]progressCall(nil), p.calls...),
 	}
-	if err := wm.Shutdown(); err != nil {
-		t.Fatalf("shutdown: %v", err)
-	}
+}
 
-	transitions := store.recorded()
-	if len(transitions) != 1 || transitions[0] != domain.StatusRunning {
-		t.Fatalf("transitions = %v, want only running", transitions)
+func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
+	t.Fatal("condition was not met before timeout")
 }

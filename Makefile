@@ -36,7 +36,7 @@ test-integration:
 		sleep 1; \
 	done; \
 	if [ $$ok -ne 1 ]; then echo "postgres did not become ready"; exit 1; fi; \
-	TEST_DATABASE_URL='$(TEST_DATABASE_URL)' go test ./tests -run TestPostgres -race -v
+	TEST_DATABASE_URL='$(TEST_DATABASE_URL)' go test ./tests -run 'TestPostgres|TestRegressionDomainAndSQLCancelFinishAgree' -race -v
 
 bench:
 	go test ./tests -run '^$$' -bench=. -benchmem

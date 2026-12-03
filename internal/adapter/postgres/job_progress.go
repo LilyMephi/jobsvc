@@ -16,6 +16,12 @@ func NewJobProgressStore(repo *Repository) *JobProgressStore {
 }
 
 func (s *JobProgressStore) MarkRunning(ctx context.Context, id uuid.UUID) (bool, error) {
+	// Newly created jobs start in pending. The local worker manager has no
+	// separate scheduler, so a worker enqueues the job and starts it in one
+	// action. Each step is still guarded atomically by the repository.
+	if _, err := s.repo.Transition(ctx, id, domain.StatusQueued, nil); err != nil {
+		return false, err
+	}
 	return s.repo.Transition(ctx, id, domain.StatusRunning, nil)
 }
 

@@ -20,6 +20,7 @@ type mockRepo struct {
 	createCalls   int
 	createErr     error
 	created       []*domain.Job
+	byKey         map[string]*domain.Job
 	getCalls      int
 	getJob        *domain.Job
 	getJobs       []*domain.Job
@@ -47,6 +48,34 @@ func (r *mockRepo) Create(_ context.Context, job *domain.Job) error {
 	}
 	r.created = append(r.created, job)
 	return r.createErr
+}
+
+func (r *mockRepo) CreateWithIdempotency(_ context.Context, job *domain.Job, key string) (*domain.Job, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if key != "" {
+		if r.byKey == nil {
+			r.byKey = make(map[string]*domain.Job)
+		}
+		if existing, ok := r.byKey[key]; ok {
+			return existing, false, nil
+		}
+	}
+
+	r.createCalls++
+	if !r.dbTime.IsZero() {
+		job.CreatedAt = r.dbTime
+		job.UpdatedAt = r.dbTime
+	}
+	r.created = append(r.created, job)
+	if r.createErr != nil {
+		return nil, false, r.createErr
+	}
+	if key != "" {
+		r.byKey[key] = job
+	}
+	return job, true, nil
 }
 
 func (r *mockRepo) GetByID(_ context.Context, _ uuid.UUID) (*domain.Job, error) {
@@ -78,9 +107,11 @@ type mockWorkers struct {
 	startPayloads [][]byte
 	cancelCalls   int
 	cancelErr     error
+	shutdownCalls int
+	shutdownErr   error
 }
 
-func (w *mockWorkers) Start(_ context.Context, _ uuid.UUID, payload []byte) error {
+func (w *mockWorkers) AddTask(_ context.Context, _ uuid.UUID, payload []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.startCalls++
@@ -88,11 +119,18 @@ func (w *mockWorkers) Start(_ context.Context, _ uuid.UUID, payload []byte) erro
 	return w.startErr
 }
 
-func (w *mockWorkers) Cancel(_ context.Context, _ uuid.UUID) error {
+func (w *mockWorkers) Cancel(_ uuid.UUID) (bool, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.cancelCalls++
-	return w.cancelErr
+	return true, w.cancelErr
+}
+
+func (w *mockWorkers) Shutdown(_ context.Context) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.shutdownCalls++
+	return w.shutdownErr
 }
 
 func TestJobServiceCreateJobSuccess(t *testing.T) {
@@ -109,8 +147,8 @@ func TestJobServiceCreateJobSuccess(t *testing.T) {
 	if job == nil {
 		t.Fatal("job is nil")
 	}
-	if job.Status != domain.StatusQueued {
-		t.Fatalf("status = %q, want queued", job.Status)
+	if job.Status != domain.StatusPending {
+		t.Fatalf("status = %q, want pending", job.Status)
 	}
 	if job.Priority != 5 {
 		t.Fatalf("priority = %d, want 5", job.Priority)

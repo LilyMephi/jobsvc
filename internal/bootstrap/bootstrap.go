@@ -38,10 +38,11 @@ func NewWorkerManager(cfg config.Config, repo *postgres.Repository) (*worker.Wor
 	}
 
 	progressStore := postgres.NewJobProgressStore(repo)
-	manager := worker.NewWorkerManager(
-		cfg.WorkerConcurrency,
-		worker.WithJobProgress(progressStore),
-	)
+	opts := []worker.Options{worker.WithJobProgress(progressStore)}
+	if cfg.WorkerQueueSize > 0 {
+		opts = append(opts, worker.WithQueueSize(cfg.WorkerQueueSize))
+	}
+	manager := worker.NewWorkerManager(cfg.WorkerConcurrency, opts...)
 	if manager == nil {
 		return nil, errors.New("bootstrap: worker manager is nil")
 	}

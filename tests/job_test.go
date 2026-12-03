@@ -9,10 +9,11 @@ import (
 
 func TestTransitionTo(t *testing.T) {
 	tests := []struct {
-		name   string
-		status domain.JobStatus
-		target domain.JobStatus
-		want   bool
+		name       string
+		status     domain.JobStatus
+		target     domain.JobStatus
+		wantStatus domain.JobStatus
+		want       bool
 	}{
 		{name: "pending to queued", status: domain.StatusPending, target: domain.StatusQueued, want: true},
 		{name: "pending to cancelled", status: domain.StatusPending, target: domain.StatusCancelled, want: true},
@@ -28,7 +29,8 @@ func TestTransitionTo(t *testing.T) {
 		{name: "queued to succeeded", status: domain.StatusQueued, target: domain.StatusSucceeded, want: false},
 		{name: "running to queued", status: domain.StatusRunning, target: domain.StatusQueued, want: false},
 		{name: "running to cancelled", status: domain.StatusRunning, target: domain.StatusCancelled, want: false},
-		{name: "cancel requested to succeeded", status: domain.StatusCancelRequested, target: domain.StatusSucceeded, want: false},
+		{name: "cancel requested to succeeded resolves to cancelled", status: domain.StatusCancelRequested, target: domain.StatusSucceeded, wantStatus: domain.StatusCancelled, want: true},
+		{name: "cancel requested to failed resolves to cancelled", status: domain.StatusCancelRequested, target: domain.StatusFailed, wantStatus: domain.StatusCancelled, want: true},
 		{name: "succeeded to cancelled", status: domain.StatusSucceeded, target: domain.StatusCancelled, want: false},
 		{name: "failed to running", status: domain.StatusFailed, target: domain.StatusRunning, want: false},
 		{name: "cancelled to pending", status: domain.StatusCancelled, target: domain.StatusPending, want: false},
@@ -43,8 +45,12 @@ func TestTransitionTo(t *testing.T) {
 				t.Fatalf("TransitionTo(%q, %q) = %v, want %v", tt.status, tt.target, got, tt.want)
 			}
 			if tt.want {
-				if job.Status != tt.target {
-					t.Fatalf("status = %q, want %q", job.Status, tt.target)
+				wantStatus := tt.wantStatus
+				if wantStatus == "" {
+					wantStatus = tt.target
+				}
+				if job.Status != wantStatus {
+					t.Fatalf("status = %q, want %q", job.Status, wantStatus)
 				}
 				return
 			}

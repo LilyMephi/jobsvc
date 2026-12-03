@@ -2,7 +2,6 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 	"uuid"
@@ -27,24 +26,34 @@ type Job struct {
 	FinishedAt   *time.Time `db:"finished_at"`
 }
 
-func GetJobByID(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (*domain.Job, error) {
-	const query = `
-		SELECT id, model, payload, status, priority, version, attempt_count, error_message,
-		       created_at, updated_at, started_at, finished_at
-		FROM jobs
-		WHERE id = $1`
+const jobColumns = `id, model, payload, status, priority, version, attempt_count, error_message,
+	created_at, updated_at, started_at, finished_at`
 
-	rows, err := pool.Query(ctx, query, id)
+func GetJobByID(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID) (*domain.Job, error) {
+	job, err := getJob(ctx, pool, `SELECT `+jobColumns+` FROM jobs WHERE id = $1`, id)
 	if err != nil {
-		return nil, fmt.Errorf("query job %s: %w", id, err)
+		return nil, fmt.Errorf("get job %s: %w", id, err)
+	}
+	return job, nil
+}
+
+func GetJobByIdempotencyKey(ctx context.Context, pool *pgxpool.Pool, key string) (*domain.Job, error) {
+	job, err := getJob(ctx, pool, `SELECT `+jobColumns+` FROM jobs WHERE idempotency_key = $1`, key)
+	if err != nil {
+		return nil, fmt.Errorf("get job by idempotency key: %w", err)
+	}
+	return job, nil
+}
+
+func getJob(ctx context.Context, pool *pgxpool.Pool, query string, args ...any) (*domain.Job, error) {
+	rows, err := pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, mapDBError(err)
 	}
 
 	job, err := pgx.CollectOneRow(rows, pgx.RowToStructByName[Job])
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("map job %s: %w", id, err)
+		return nil, mapDBError(err)
 	}
 
 	return &domain.Job{

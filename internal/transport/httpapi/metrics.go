@@ -6,6 +6,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	appmetrics "github.com/example/jarvis/internal/metrics"
 )
 
 type requestKey struct {
@@ -97,4 +99,6 @@ func (m *metrics) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "http_request_duration_seconds_count{method=%q,route=%q,status=%q} %d\n",
 			key.method, key.route, fmt.Sprintf("%d", key.status), stats[key].count)
 	}
+
+	appmetrics.WritePrometheus(w)
 }
